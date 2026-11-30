@@ -2,25 +2,51 @@ import {
   CHAINS,
   STORES,
   addDays,
+  beersOf,
+  defectBoard,
+  defectText,
   explainStop,
+  formatMinutes,
   longDate,
+  monthCells,
+  monthTitle,
   orderLabel,
   planDay,
   plural,
   currentPerson,
+  irisNotices,
+  personRoute,
   scopeStores,
   prettyDate,
   reasonChips,
+  supplyNote,
   shelfLabel,
+  staysOn,
   storeById,
   storeLine,
   straightKm,
+  whereNow,
   todayISO,
   yandexEmbedUrl,
   yandexPointUrl,
   yandexRouteUrls,
   yandexSearchUrl,
 } from "./model.js";
+import { chatThread } from "./db.js";
+
+function backLink(action, view, label) {
+  const viewAttr = view ? ` data-view="${view}"` : "";
+  return `<button class="back" type="button" data-action="${action}"${viewAttr}><span class="back-mark" aria-hidden="true"></span>${esc(label)}</button>`;
+}
+
+function icon(name) {
+  const paths = {
+    pin: `<path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z"/><circle cx="12" cy="10" r="2.1"/>`,
+    go: `<path d="M5 12h12"/><path d="M13 6l6 6-6 6"/>`,
+    map: `<path d="M9 18l-5 2V6l5-2 6 2 5-2v14l-5 2-6-2z"/><path d="M9 4v14M15 6v14"/>`,
+  };
+  return `<svg class="ico" viewBox="0 0 24 24" aria-hidden="true">${paths[name] || ""}</svg>`;
+}
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (char) => ({
@@ -41,11 +67,13 @@ function tallyText(stops) {
   return parts.join(" · ");
 }
 
-function chipsHtml(stop) {
-  return `<div class="chips">${reasonChips(stop).map((chip) => `<span class="chip ${chip.tone}">${esc(chip.label)}</span>`).join("")}</div>`;
+function chipsHtml(stop, db, date) {
+  const noted = supplyNote(stop, db, date);
+  return `<div class="chips">${reasonChips(noted).map((chip) => `<span class="chip ${chip.tone}">${esc(chip.label)}</span>`).join("")}</div>`;
 }
 
-function stopCard(stop, index, date, { current = false, locked = false } = {}) {
+function stopCard(stop, index, date, { current = false, locked = false, beers = null, db = null } = {}) {
+  const catalog = beers || beersOf({});
   const store = storeById(stop.storeId);
   if (!store) return "";
   const cls = ["stop", stop.status, current ? "current" : ""].filter(Boolean).join(" ");
@@ -60,12 +88,12 @@ function stopCard(stop, index, date, { current = false, locked = false } = {}) {
     ? `<button class="mini" type="button" data-action="drop" data-date="${date}" data-id="${store.id}" aria-label="Убрать из маршрута">×</button>`
     : "";
   const statusLine = stop.status === "done"
-    ? `<div class="meta">Готово · полка: ${esc(shelfLabel(stop.visit?.shelf))} · склад: ${stop.visit?.warehouseQty ?? "—"} · брак: ${stop.visit?.defectQty ?? 0}</div>`
+    ? `<div class="meta">Готово · полка: ${esc(shelfLabel(stop.visit?.shelf))} · склад: ${stop.visit?.warehouseQty ?? "—"} · брак: ${esc(defectText(stop.visit, catalog))}</div>`
     : stop.status === "skipped"
       ? `<div class="meta">Пропуск</div>`
       : stop.arrivedAt
         ? `<div class="meta">Отметки не закончены</div>`
-        : chipsHtml(stop);
+        : chipsHtml(stop, db, date);
   return `<article class="${cls}">
     <div class="num">${index + 1}</div>
     <button class="text-btn" type="button" data-action="open-stop" data-date="${date}" data-id="${store.id}" style="text-align:left">
@@ -75,18 +103,18 @@ function stopCard(stop, index, date, { current = false, locked = false } = {}) {
     </button>
     <div>
       ${move}
-      <div class="row-actions" style="margin-top:6px">
-        <a class="go" href="${yandexPointUrl(store)}" target="_blank" rel="noopener">Ехать</a>
+      <div class="row-actions">
+        <a class="go" href="${yandexPointUrl(store)}" target="_blank" rel="noopener">${icon("go")}Ехать</a>
         ${remove}
       </div>
     </div>
   </article>`;
 }
 
-function linksHtml(stops) {
+function mapLinks(stops) {
   const links = yandexRouteUrls(stops.filter((stop) => stop.status !== "skipped"));
-  if (links.length === 0) return "";
-  return links.map((link, index) => `<a class="btn ${index === 0 ? "secondary" : "ghost"} wide" href="${link.href}" target="_blank" rel="noopener">${esc(link.label)}</a>`).join("");
+  if (!links.length) return "";
+  return `<div class="map-links">${links.map((link) => `<a href="${link.href}" target="_blank" rel="noopener">${icon("map")}<span>${esc(link.label)}</span></a>`).join("")}</div>`;
 }
 
 function schemeBlock(stops) {
@@ -97,14 +125,17 @@ function schemeBlock(stops) {
   return `<div class="scheme"><div class="map-slot" data-src="${esc(url)}"></div><p class="km">По прямой примерно ${straightKm(active)} км.${extra} Линия на карте — дорога между точками.</p></div>`;
 }
 
-function planIntro(plan) {
-  if (plan.mode === "first") {
-    return "Пока нет отметок. Собрал ближний круг. Дальше в маршрут пойдут новые магазины, а не одни и те же.";
-  }
-  if (plan.overflow) {
-    return "Обязательных точек больше лимита. Брак и вчерашнюю поставку оставил все.";
-  }
-  return "Сначала брак и вчерашняя поставка. 9-й км и Партизанский 106 — через день. Остальное — рядом и где давно не были.";
+function emptyState(title, text) {
+  return `<section class="empty"><strong>${esc(title)}</strong><p>${esc(text)}</p></section>`;
+}
+
+function merchName(db) {
+  return currentPerson(db)?.name || "Маршрут";
+}
+
+function routeList(stops, date, db, options) {
+  if (!stops.length) return emptyState("Маршрут пустой", "Добавьте точку или попросите I.R.I.S. собрать день.");
+  return `<div class="route-list">${stops.map((stop, index) => stopCard(stop, index, date, { ...options, db, beers: beersOf(db) })).join("")}</div>`;
 }
 
 function todayView(state, db, today) {
@@ -114,111 +145,169 @@ function todayView(state, db, today) {
   const done = stops.filter((stop) => stop.status === "done").length;
   const current = stops.find((stop) => stop.status === "pending");
   const currentStore = current ? storeById(current.storeId) : null;
-  const hint = !db.settings.hintSeen
-    ? `<section class="hint-card">
-        <h2>С чего начать</h2>
-        <ol>
-          <li>${currentPerson(db)?.role === "merch" ? "Магазины приходят от Светланы сами. Выбирать их вручную не нужно." : "Утром список заливает Светлана. Завтра эти магазины будут обязательными."}</li>
-          <li>На точке снимите три фото и отметьте полку, склад и брак.</li>
-          <li>«I.R.I.S.» — отдельный чат. Светлана остаётся руководителем.</li>
-        </ol>
-        <button class="btn ghost wide" style="margin-top:12px" type="button" data-action="dismiss-hint">Понятно</button>
-      </section>`
-    : "";
-
+  const name = "Сегодня";
   if (!day) {
-    return `${hint}
-      <section class="hero">
-        <p class="eyebrow">${esc(longDate(today))}</p>
-        <h1>План на сегодня</h1>
-        <div class="stats"><span class="stat">${esc(tallyText(stops))}</span></div>
-        <p class="lede">${esc(planIntro(plan))}</p>
-      </section>
-      ${deliveryCard(db, today)}
-      <div class="stack">
-        <button class="btn primary wide" type="button" data-action="start-day" ${stops.length === 0 ? "disabled" : ""}>Начать работу</button>
-        ${linksHtml(stops)}
-      </div>
-      ${schemeBlock(stops)}
+    const unassigned = isMerch(db) && scopeStores(db).length === 0;
+    if (unassigned) {
+      return `${pageHead(longDate(today), name)}
+        ${emptyState("Магазинов пока нет", "Светлана закрепит точки. После этого здесь появится сегодняшний маршрут.")}`;
+    }
+    return `${pageHead(longDate(today), name, `${stops.length} ${plural(stops.length, "точка", "точки", "точек")}`)}
+      <button class="btn primary wide" type="button" data-action="start-day" ${stops.length === 0 ? "disabled" : ""}>${icon("pin")}Начать работу</button>
       <h2 class="section-title">Маршрут</h2>
-      ${stops.map((stop, index) => stopCard(stop, index, today, { locked: false })).join("") || `<p class="lede">${currentPerson(db)?.role === "merch" ? "Маршрут пустой. Точки появятся из списка Светланы." : "Маршрут пустой. Добавьте точку или уберите исключение."}</p>`}
-      ${addPointButton(db, today)}`;
+      ${deliveryNote(db, today)}
+      ${routeList(stops, today, db, { locked: false })}
+      <div class="tool-grid">
+        <button class="btn secondary" type="button" data-action="build-route" data-date="${today}">Собрать с I.R.I.S.</button>
+        <button class="btn ghost" type="button" data-action="order-defects">Очередь по бракам</button>
+        ${addPointButton(db, today)}
+      </div>
+      ${mapLinks(stops)}
+      ${schemeBlock(stops)}
+      ${irisCard(db, today)}`;
   }
 
   if (day.status === "done") {
     const skipped = stops.filter((stop) => stop.status === "skipped").length;
-    return `<section class="hero">
-        <p class="eyebrow">${esc(longDate(today))}</p>
-        <h1>День закрыт</h1>
-        <div class="stats">
-          <span class="stat">${done} готово</span>
-          ${skipped ? `<span class="stat">${skipped} пропуск</span>` : ""}
-        </div>
-      </section>
-      ${deliveryCard(db, today)}
+    return `${pageHead(longDate(today), "День закрыт", skipped ? `${done} готово · ${skipped} пропуск` : `${done} готово`)}
+      ${irisCard(db, today)}
       ${schemeBlock(stops)}
       <h2 class="section-title">Как прошло</h2>
-      ${stops.map((stop, index) => stopCard(stop, index, today, { locked: true })).join("")}
-      <div class="stack">
-        <button class="btn ghost wide" type="button" data-action="reopen-day">Открыть день снова</button>
-        <button class="btn ghost wide" type="button" data-action="ask-cancel-day">Отменить начало дня</button>
-        ${linksHtml(stops)}
-      </div>`;
+      ${routeList(stops, today, db, { locked: true })}
+      ${mapLinks(stops)}
+      <button class="btn ghost wide" type="button" data-action="reopen-day">Открыть день снова</button>`;
   }
 
   const progress = stops.length ? Math.round((done / stops.length) * 100) : 0;
-  const why = current ? explainStop(current, db.signals[current.storeId], today) : "Все точки закрыты.";
+  const why = current ? explainStop(supplyNote(current, db, today), db.signals[current.storeId], today, beersOf(db)) : "Все точки закрыты.";
   const currentBlock = currentStore
-    ? `<section class="card now">
+    ? `<section class="now-stop">
         <p class="eyebrow">Сейчас · ${stops.indexOf(current) + 1} из ${stops.length}</p>
         <div class="brand" data-chain="${esc(currentStore.chain)}">${esc(currentStore.chain)}</div>
         <h2>${esc(storeLine(currentStore))}</h2>
         <p class="why">${esc(why)}</p>
-        <div class="chips">${reasonChips(current).map((chip) => `<span class="chip ${chip.tone}">${esc(chip.label)}</span>`).join("")}</div>
-        <div class="stack">
-          <button class="btn primary wide" type="button" data-action="arrive" data-date="${today}" data-id="${current.storeId}">${current.arrivedAt ? "Продолжить отметки" : "Я на точке"}</button>
-          <a class="btn secondary wide" href="${yandexPointUrl(currentStore)}" target="_blank" rel="noopener">Ехать в Яндекс Картах</a>
+        ${chipsHtml(current, db, today)}
+        <div class="pair">
+          <button class="btn primary" type="button" data-action="arrive" data-date="${today}" data-id="${current.storeId}">${current.arrivedAt ? "Продолжить отметки" : "Я на точке"}</button>
+          <a class="btn secondary" href="${yandexPointUrl(currentStore)}" target="_blank" rel="noopener">Ехать</a>
         </div>
+        <button class="btn ghost wide" type="button" data-action="open-store" data-id="${currentStore.id}">Карточка магазина</button>
       </section>`
-    : `<section class="card now"><h2>Точки закончились</h2><p class="why">Можно закрыть день.</p></section>`;
+    : emptyState("Точки закончились", "Можно закрыть день.");
 
-  const fresh = stops.every((stop) => stop.status === "pending" && !stop.arrivedAt);
-  return `<section class="hero">
-      <p class="eyebrow">${esc(longDate(today))}</p>
-      <h1>В работе</h1>
-      <div class="stats"><span class="stat">${done} из ${stops.length}</span></div>
-      <div class="progress"><span style="width:${progress}%"></span></div>
-    </section>
-    ${deliveryCard(db, today)}
+  return `${pageHead(longDate(today), name)}
+    <div class="day-progress"><span>${done} из ${stops.length}</span><div class="progress"><span style="width:${progress}%"></span></div></div>
     ${currentBlock}
-    ${currentStore ? `<button class="btn ghost wide" type="button" data-action="open-store" data-id="${currentStore.id}">Карточка магазина</button>` : ""}
+    <h2 class="section-title">Дальше</h2>
+    ${deliveryNote(db, today)}
+    <div class="route-list">${stops.map((stop, index) => stopCard(stop, index, today, { current: stop === current, locked: stop.status === "done", db, beers: beersOf(db) })).join("")}</div>
+    <button class="btn secondary wide" type="button" data-action="ask-finish">Завершить день</button>
+    <div class="tool-grid">
+      <button class="btn ghost" type="button" data-action="build-route" data-date="${today}">Пересобрать с I.R.I.S.</button>
+      <button class="btn ghost" type="button" data-action="order-defects">Очередь по бракам</button>
+      ${addPointButton(db, today)}
+    </div>
+    ${mapLinks(stops)}
     ${schemeBlock(stops)}
-    <h2 class="section-title">Весь день</h2>
-    ${stops.map((stop, index) => stopCard(stop, index, today, { current: stop === current, locked: true })).join("")}
-    ${addPointButton(db, today)}
-    <div class="stack">
-      ${linksHtml(stops)}
-      ${fresh ? `<button class="btn ghost wide" type="button" data-action="ask-rebuild">Пересобрать маршрут</button>` : ""}
-      <button class="btn ghost wide" type="button" data-action="ask-finish">Завершить день</button>
-      <button class="btn ghost wide" type="button" data-action="ask-cancel-day">Отменить начало дня</button>
-    </div>`;
+    ${irisCard(db, today)}`;
 }
 
 function tomorrowView(db, today) {
   const date = addDays(today, 1);
   const plan = planDay(date, db);
-  return `<section class="hero">
-      <p class="eyebrow">Черновик · ${esc(longDate(date))}</p>
-      <h1>Маршрут на завтра</h1>
-      <div class="stats"><span class="stat">${esc(tallyText(plan.stops))}</span></div>
-      <p class="lede">Сюда попадают магазины из утреннего списка поставки за сегодня. Остальные места — по остаткам и по тем, где ещё не были.</p>
-    </section>
-    <div class="stack">${linksHtml(plan.stops)}</div>
-    ${schemeBlock(plan.stops)}
-    <p class="lede">${esc(planIntro(plan))}</p>
+  const stops = plan.stops || [];
+  return `${pageHead(longDate(date), "Завтра", `${stops.length} ${plural(stops.length, "точка", "точки", "точек")}`)}
     <h2 class="section-title">Маршрут</h2>
-    ${plan.stops.map((stop, index) => stopCard(stop, index, date, { locked: false })).join("") || `<p class="lede">На завтра точек нет.</p>`}
-    ${addPointButton(db, date)}`;
+    ${stops.length ? routeList(stops, date, db, { locked: false }) : emptyState("На завтра точек нет", "Поставка сегодня сюда сама не встаёт.")}
+    <div class="tool-grid">
+      <button class="btn secondary" type="button" data-action="build-route" data-date="${date}">Собрать с I.R.I.S.</button>
+      ${addPointButton(db, date)}
+    </div>
+    ${mapLinks(stops)}
+    ${schemeBlock(stops)}`;
+}
+
+function varietyEditor(db, draft, kind) {
+  const beers = beersOf(db);
+  if (!beers.length) return `<p class="hint">Светлана ещё не добавила сорта и сроки. Пока здесь нечего вводить.</p>`;
+  const list = kind === "lots" ? (draft.lots || []) : (draft.defects || []);
+  return beers.map((beer) => {
+    const row = list.find((item) => item.beerId === beer.id) || { qty: 0, until: "" };
+    const until = kind === "lots"
+      ? `<input type="date" data-lot-until="${esc(beer.id)}" value="${esc(row.until || "")}" aria-label="Годен до, ${esc(beer.name)}">`
+      : "";
+    const qtyAttr = kind === "lots" ? "data-lot-qty" : "data-defect-qty";
+    const field = kind === "lots" ? "lot" : "defect";
+    return `<div class="variety-row">
+      <div>
+        <strong>${esc(beer.name)}</strong>
+        <div class="meta">${beer.days} ${plural(beer.days, "день", "дня", "дней")} годности</div>
+      </div>
+      <div class="stepper">
+        <button class="mini" type="button" data-action="step" data-field="${field}" data-beer="${esc(beer.id)}" data-dir="-1" aria-label="Меньше">−</button>
+        <input ${qtyAttr}="${esc(beer.id)}" inputmode="numeric" value="${esc(row.qty || 0)}" aria-label="${esc(beer.name)}">
+        <button class="mini" type="button" data-action="step" data-field="${field}" data-beer="${esc(beer.id)}" data-dir="1" aria-label="Больше">+</button>
+      </div>
+      ${until}
+    </div>`;
+  }).join("");
+}
+
+function beerCatalog(db) {
+  const beers = beersOf(db);
+  const rows = beers.length
+    ? beers.map((beer) => `<div class="store-row">
+        <div class="split"><strong>${esc(beer.name)}</strong>
+          <button class="text-btn" type="button" data-action="beer-drop" data-id="${esc(beer.id)}">Убрать</button>
+        </div>
+        <div class="stepper">
+          <button class="mini" type="button" data-action="beer-step" data-id="${esc(beer.id)}" data-dir="-1" aria-label="Меньше дней">−</button>
+          <input data-beer-days="${esc(beer.id)}" inputmode="numeric" value="${beer.days}" aria-label="Срок, дни">
+          <button class="mini" type="button" data-action="beer-step" data-id="${esc(beer.id)}" data-dir="1" aria-label="Больше дней">+</button>
+        </div>
+        <p class="hint">Годен до = день, когда пиво отметили на складе, плюс ${beer.days} ${plural(beer.days, "день", "дня", "дней")}.</p>
+      </div>`).join("")
+    : `<p class="hint">Пока пусто. Напишите сорт и сколько дней он живёт.</p>`;
+  return `<section class="card">
+    <h2>Сорта и сроки</h2>
+    <p class="hint">Это задаёте вы. I.R.I.S. других сроков не знает: за 5 дней до вычисленной даты ставит магазин вперёд, чтобы склад опустел.</p>
+    ${rows}
+    <div class="field"><label for="beer-name">Новый сорт</label><input id="beer-name" placeholder="Название"></div>
+    <div class="field"><label for="beer-days">Срок, дней</label><input id="beer-days" inputmode="numeric" value="30"></div>
+    <button class="btn secondary wide" type="button" data-action="add-beer">Добавить сорт</button>
+  </section>`;
+}
+
+let visitOrderOpen = false;
+if (typeof document !== "undefined") {
+  document.addEventListener("toggle", (event) => {
+    if (event.target?.matches?.(".visit-order")) visitOrderOpen = event.target.open;
+  }, true);
+}
+
+let visitTabsLeft = 0;
+function revealVisitStep() {
+  const row = document.querySelector(".visit-tabs");
+  if (!row) return;
+  const now = row.querySelector(".visit-tab.is-now");
+  row.scrollLeft = visitTabsLeft;
+  row.addEventListener("scroll", () => { visitTabsLeft = row.scrollLeft; }, { passive: true });
+  if (!now) return;
+  const target = Math.max(0, now.offsetLeft - (row.clientWidth - now.offsetWidth) / 2);
+  const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+  requestAnimationFrame(() => row.scrollTo({ left: target, behavior: reduce ? "auto" : "smooth" }));
+}
+
+function visitStepSummary(id, draft) {
+  if (id === "defects") {
+    const sum = (draft.defects || []).reduce((total, row) => total + (Number(row.qty) || 0), 0);
+    return sum ? `${sum} шт.` : "";
+  }
+  if (id === "shelf") return draft.shelf ? shelfLabel(draft.shelf) : "";
+  if (id === "warehouse") return typeof draft.warehouseQty === "number" ? `${draft.warehouseQty} шт.` : "";
+  if (id === "order") return draft.orderStatus ? orderLabel(draft.orderStatus) : "";
+  if (id === "note") return String(draft.note || "").trim() ? "есть" : "";
+  return "";
 }
 
 function visitView(state, db) {
@@ -230,74 +319,100 @@ function visitView(state, db) {
   const signal = db.signals[store.id];
   const stockout = draft.shelf === "empty" && draft.warehouseQty === 0;
   const previous = signal?.lastVisitDate && signal.lastVisitDate !== state.date
-    ? `<p class="meta">Прошлый визит ${esc(prettyDate(signal.lastVisitDate))}: полка — ${esc(shelfLabel(signal.shelf))}, склад — ${signal.warehouseQty ?? "не смотрели"}, брак — ${signal.defectQty ?? 0}. ${esc(orderLabel(signal.orderStatus))}.</p>`
+    ? `<section class="visit-prev">
+        <p class="visit-prev-title">Прошлый визит · ${esc(prettyDate(signal.lastVisitDate))}</p>
+        <div class="visit-prev-chips">
+          <span class="chip">Полка: ${esc(shelfLabel(signal.shelf))}</span>
+          <span class="chip">Склад: ${signal.warehouseQty ?? "не смотрели"}</span>
+          <span class="chip">Брак: ${esc(defectText(signal, beersOf(db)))}</span>
+          <span class="chip">${esc(orderLabel(signal.orderStatus))}</span>
+        </div>
+      </section>`
     : signal?.lastVisitDate
       ? ""
-      : `<p class="meta">На этой точке ещё не были.</p>`;
-  const warehouseValue = draft.warehouseQty == null ? "" : String(draft.warehouseQty);
-  return `<button class="back-btn" type="button" data-action="go" data-view="today">← Ко дню</button>
-    <p class="eyebrow" style="margin-top:10px">${esc(explainStop(stop, db.signals[store.id], state.date))}</p>
-    <h1>${esc(store.chain)}</h1>
-    <p class="lede">${esc(storeLine(store))}</p>
-    ${previous}
-    ${store.hint ? `<p class="hint">${esc(store.hint)}</p>` : ""}
-    <section class="card visit-shots">
-      <h2 class="guide-title">Фото этого визита</h2>
-      <p class="hint">Только сегодня: полка, склад и брак. Это не фото входа магазина.</p>
-      <div class="shot-grid">
+      : `<p class="visit-prev visit-prev-new">На этой точке ещё не были.</p>`;
+  const order = state.visitOrder || ["photos", "defects", "shelf", "warehouse", "order", "note"];
+  const at = Math.min(state.visitAt || 0, order.length - 1);
+  const step = order[at];
+  const last = at === order.length - 1;
+  const titles = { photos: "Фото", defects: "Брак", shelf: "Полка", warehouse: "Склад", order: "Заказ", note: "Заметка" };
+  const asks = {
+    photos: "Снимите полку, склад и брак. Нажмите на плитку, чтобы открыть камеру.",
+    defects: "Сколько брака по каждому сорту.",
+    shelf: "Как товар стоит на полке?",
+    warehouse: "Сколько бутылок на складе и до какой даты они годны.",
+    order: "Сделали ли заказ у товароведа?",
+    note: "Всё, что важно не забыть к следующему визиту.",
+  };
+  const bodies = {
+    photos: `<div class="shot-grid">
         ${[["shelf", "Полка"], ["warehouse", "Склад"], ["defect", "Брак"]].map(([kind, label]) => `<label class="shot">
           <span data-shot="${esc(state.date)}|${esc(store.id)}|${kind}">${label}</span>
           <input type="file" accept="image/*" capture="environment" data-shot-input data-kind="${kind}">
         </label>`).join("")}
-      </div>
-    </section>
-    <button class="text-btn" type="button" data-action="open-store" data-id="${store.id}" style="font-weight:800;margin:4px 0 12px">Фото входа магазина</button>
-    <div class="field">
-      <div class="label">Полка</div>
-      <div class="choice">
+      </div>`,
+    defects: `${varietyEditor(db, draft, "defects")}
+      <p class="visit-total">Итого: <strong>${(draft.defects || []).reduce((sum, row) => sum + (row.qty || 0), 0)} шт.</strong></p>
+      <div class="field">
+        <label for="defectDate">Когда будет много брака</label>
+        <input id="defectDate" type="date" value="${esc(draft.defectDate)}" data-field="defectDate">
+        ${draft.defectDate ? `<button class="text-btn visit-link" type="button" data-action="clear-date" data-field="defectDate">Убрать дату брака</button>` : ""}
+      </div>`,
+    shelf: `<div class="choice choice-big">
         ${[["ok", "Норма"], ["low", "Мало"], ["empty", "Раскупили"]].map(([value, label]) => `<button type="button" data-action="shelf" data-value="${value}" aria-pressed="${draft.shelf === value}">${label}</button>`).join("")}
-      </div>
-    </div>
-    <div class="field">
-      <label for="warehouse">Пиво на складе, шт</label>
-      <div class="stepper">
-        <button class="mini" type="button" data-action="step" data-field="warehouseQty" data-dir="-1" aria-label="Меньше">−</button>
-        <input id="warehouse" inputmode="numeric" placeholder="не смотрел" value="${esc(warehouseValue)}" data-field="warehouseQty">
-        <button class="mini" type="button" data-action="step" data-field="warehouseQty" data-dir="1" aria-label="Больше">+</button>
-      </div>
-      <button class="text-btn" type="button" data-action="warehouse-clear" style="margin-top:6px;font-weight:700">Не смотрел склад</button>
-    </div>
-    <div class="field">
-      <label for="defect">Брак сегодня, шт</label>
-      <div class="stepper">
-        <button class="mini" type="button" data-action="step" data-field="defectQty" data-dir="-1" aria-label="Меньше">−</button>
-        <input id="defect" inputmode="numeric" value="${esc(draft.defectQty)}" data-field="defectQty">
-        <button class="mini" type="button" data-action="step" data-field="defectQty" data-dir="1" aria-label="Больше">+</button>
-      </div>
-    </div>
-    <div class="field">
-      <label for="defectDate">Когда будет много брака</label>
-      <input id="defectDate" type="date" value="${esc(draft.defectDate)}" data-field="defectDate">
-      <p class="hint">${draft.defectDate ? `${esc(prettyDate(draft.defectDate))} точка встанет первой в маршруте.` : "В этот день точка встанет первой."}</p>
-      ${draft.defectDate ? `<button class="text-btn" type="button" data-action="clear-date" data-field="defectDate">Убрать дату брака</button>` : ""}
-    </div>
-    ${stockout ? `<div class="banner alert"><strong>Нет товара ни на полке, ни на складе.</strong>Отметьте, сделали ли заказ у товароведа.</div>` : ""}
-    <div class="field">
-      <div class="label">Заказ у товароведа</div>
-      <div class="choice">
+      </div>`,
+    warehouse: `${varietyEditor(db, draft, "lots")}
+      <button class="btn ghost wide visit-alt" type="button" data-action="warehouse-clear">Не смотрел склад</button>`,
+    order: `${stockout ? `<div class="banner alert"><strong>Нет товара ни на полке, ни на складе.</strong>Отметьте заказ у товароведа.</div>` : ""}
+      <div class="choice choice-big">
         ${[["done", "Сделал"], ["not_done", "Не сделал"], ["not_needed", "Не нужен"]].map(([value, label]) => `<button type="button" data-action="order" data-value="${value}" aria-pressed="${draft.orderStatus === value}">${label}</button>`).join("")}
       </div>
-    </div>
-    <label class="check"><input type="checkbox" data-field="putOnShelf" ${draft.putOnShelf ? "checked" : ""}> Выставил товар на полку</label>
-    <div class="field">
-      <label for="note">Заметка</label>
-      <textarea id="note" data-field="note" placeholder="Что важно не забыть">${esc(draft.note)}</textarea>
-    </div>
+      <label class="check visit-check"><input type="checkbox" data-field="putOnShelf" ${draft.putOnShelf ? "checked" : ""}> Выставил товар на полку</label>`,
+    note: `<textarea id="note" data-field="note" placeholder="Что важно не забыть">${esc(draft.note)}</textarea>`,
+  };
+  const tabs = order.map((id, index) => {
+    const summary = visitStepSummary(id, draft);
+    const cls = [index === at ? "is-now" : "", summary ? "is-filled" : ""].filter(Boolean).join(" ");
+    return `<button type="button" class="visit-tab ${cls}" data-action="visit-jump" data-step="${id}" ${index === at ? `aria-current="step"` : ""}>
+      <span class="visit-tab-num">${summary && index !== at ? "✓" : index + 1}</span>
+      <span class="visit-tab-text"><strong>${esc(titles[id])}</strong>${summary ? `<small>${esc(summary)}</small>` : ""}</span>
+    </button>`;
+  }).join("");
+  const queue = order.map((id, index) => `<li class="${index === at ? "is-now" : ""}">
+      <button type="button" data-action="visit-move" data-step="${id}" data-dir="-1" aria-label="Раньше" ${index === 0 ? "disabled" : ""}>↑</button>
+      <button type="button" class="visit-pick" data-action="visit-jump" data-step="${id}">${index + 1}. ${esc(titles[id])}</button>
+      <button type="button" data-action="visit-move" data-step="${id}" data-dir="1" aria-label="Позже" ${index === order.length - 1 ? "disabled" : ""}>↓</button>
+    </li>`).join("");
+  const progress = Math.round(((at + 1) / order.length) * 100);
+  return `${backLink("go", "today", "К сегодняшнему дню")}
+    <p class="visit-storeline"><strong>${esc(store.chain)}</strong> · ${esc(storeLine(store))}</p>
+    ${store.hint ? `<p class="visit-hint"><strong>Подсказка</strong>${esc(store.hint)}</p>` : ""}
+    ${previous}
+    <nav class="visit-tabs" aria-label="Шаги отметки">${tabs}</nav>
+    <section class="card visit-now">
+      <div class="visit-step-head">
+        <p class="eyebrow">Шаг ${at + 1} из ${order.length}</p>
+        <div class="visit-bar" aria-hidden="true"><span style="width:${progress}%"></span></div>
+      </div>
+      <h2>${esc(titles[step])}</h2>
+      <p class="visit-ask">${esc(asks[step] || "")}</p>
+      ${bodies[step] || ""}
+    </section>
     ${state.formError ? `<p class="error">${esc(state.formError)}</p>` : ""}
-    <div class="dock">
-      <button class="btn primary wide" type="button" data-action="save-visit">Точка готова</button>
-      ${stop.status !== "done" ? `<button class="btn ghost wide" type="button" data-action="skip-stop">Пропустить точку</button>` : ""}
-      ${stop.arrivedAt && stop.status === "pending" ? `<button class="btn ghost wide" type="button" data-action="cancel-arrival">Я ещё не на точке</button>` : ""}
+    <details class="visit-order"${visitOrderOpen ? " open" : ""}>
+      <summary>Поменять порядок шагов</summary>
+      <ol class="visit-queue">${queue}</ol>
+    </details>
+    ${stop.status !== "done" || (stop.arrivedAt && stop.status === "pending") ? `<section class="visit-escape">
+      <p class="visit-escape-title">Не получается отметить?</p>
+      <div class="visit-escape-row">
+        ${stop.status !== "done" ? `<button class="btn ghost" type="button" data-action="skip-stop">Пропустить точку</button>` : ""}
+        ${stop.arrivedAt && stop.status === "pending" ? `<button class="btn ghost" type="button" data-action="cancel-arrival">Я ещё не на точке</button>` : ""}
+      </div>
+    </section>` : ""}
+    <div class="dock visit-dock${at > 0 ? "" : " is-first"}">
+      ${at > 0 ? `<button class="btn secondary visit-prevstep" type="button" data-action="visit-jump" data-step="${order[at - 1]}" aria-label="Назад к шагу «${esc(titles[order[at - 1]])}»">← ${esc(titles[order[at - 1]])}</button>` : ""}
+      <button class="btn primary" type="button" data-action="visit-next">${last ? "✓ Точка готова" : `Дальше: ${esc(titles[order[at + 1]])} →`}</button>
     </div>`;
 }
 
@@ -312,19 +427,24 @@ function storesView(state, db) {
     const label = chain === "all" ? "Все" : chain;
     return `<button type="button" data-action="chain" data-value="${esc(chain)}" aria-pressed="${state.chain === chain}">${esc(label)}</button>`;
   }).join("");
-  return `<h1>Точки</h1>
-    <p class="lede">${scopeStores(db).length} адресов. В карточке — фото входа. На визите отдельно снимаются полка, склад и брак.</p>
-    <input type="search" data-search placeholder="Найти адрес" value="${esc(state.query || "")}">
-    <div class="filters">${filters}</div>
-    ${stores.map((store) => storeButton(store, db.signals[store.id])).join("")}`;
+  const groups = [...new Set(stores.map((store) => store.chain))].map((chain) => {
+    const rows = stores.filter((store) => store.chain === chain).map((store) => storeButton(store, db.signals[store.id])).join("");
+    return `<section class="chain-block"><h2 class="section-title">${esc(chain)}</h2>${rows}</section>`;
+  }).join("");
+  return `${pageHead("Магазины", "Точки", String(scopeStores(db).length))}
+    <div class="filter-bar">
+      <input type="search" data-search placeholder="Адрес или сеть" value="${esc(state.query || "")}">
+      <div class="filters">${filters}</div>
+    </div>
+    ${groups || emptyState("Ничего не нашлось", "Другая сеть или короче запрос.")}`;
 }
 
 function storeBackLabel(state) {
-  if (state.returnView === "visit") return "← К отметкам";
-  if (state.returnView === "today" || state.returnView === "day") return "← Ко дню";
-  if (state.returnView === "tomorrow") return "← К завтра";
-  if (state.returnView === "history") return "← Журнал";
-  return "← Все точки";
+  if (state.returnView === "visit") return "К отметкам";
+  if (state.returnView === "today" || state.returnView === "day") return "К сегодняшнему дню";
+  if (state.returnView === "tomorrow") return "К завтра";
+  if (state.returnView === "history") return "К журналу";
+  return "Ко всем точкам";
 }
 
 function storeButton(store, signal) {
@@ -350,9 +470,8 @@ function storeView(state, db) {
   if (!store) return `<p>Точка не найдена.</p>`;
   const signal = db.signals[store.id] || {};
   const visits = visitHistory(db, store.id);
-  return `<button class="back-btn" type="button" data-action="close-store">${esc(storeBackLabel(state))}</button>
-    <h1 style="margin-top:8px">${esc(store.chain)}</h1>
-    <p class="lede">${esc(storeLine(store))}</p>
+  return `${backLink("close-store", "", storeBackLabel(state))}
+    ${pageHead("Магазин", store.chain, storeLine(store))}
     ${store.hint ? `<p class="hint">${esc(store.hint)}</p>` : ""}
     <section class="card">
       <h2 class="guide-title">Фото магазина</h2>
@@ -370,12 +489,12 @@ function storeView(state, db) {
       <input id="plan-defect" type="date" value="${esc(signal.defectDate || "")}" data-plan="defectDate" data-id="${store.id}">
       <p class="hint">${signal.defectDate ? `${esc(prettyDate(signal.defectDate))} эта точка будет первой.` : "В этот день точка будет первой."}</p>
     </div>
-    <div class="stack">
-      <a class="btn secondary wide" href="${yandexPointUrl(store)}" target="_blank" rel="noopener">Ехать в Яндекс Картах</a>
-      <a class="btn ghost wide" href="${yandexSearchUrl(store)}" target="_blank" rel="noopener">Открыть по названию</a>
+    <div class="pair">
+      <a class="btn secondary" href="${yandexPointUrl(store)}" target="_blank" rel="noopener">Ехать</a>
+      <a class="btn ghost" href="${yandexSearchUrl(store)}" target="_blank" rel="noopener">Открыть по названию</a>
     </div>
     <h2 class="section-title">Визиты</h2>
-    ${visits.length ? visits.map((item) => `<article class="card"><strong>${esc(prettyDate(item.date))}</strong><p class="meta">Полка: ${esc(shelfLabel(item.visit.shelf))} · склад: ${item.visit.warehouseQty ?? "—"} · брак: ${item.visit.defectQty ?? 0} · ${esc(orderLabel(item.visit.orderStatus))}${item.visit.putOnShelf ? " · выставил" : ""}</p>${item.visit.note ? `<p class="meta">${esc(item.visit.note)}</p>` : ""}</article>`).join("") : `<p class="lede">Визитов пока нет.</p>`}`;
+    ${visits.length ? visits.map((item) => `<article class="card"><strong>${esc(prettyDate(item.date))}</strong><p class="meta">Полка: ${esc(shelfLabel(item.visit.shelf))} · склад: ${item.visit.warehouseQty ?? "—"} · брак: ${esc(defectText(item.visit, beersOf(db)))} · ${esc(orderLabel(item.visit.orderStatus))}${item.visit.putOnShelf ? " · выставил" : ""}</p>${item.visit.note ? `<p class="meta">${esc(item.visit.note)}</p>` : ""}</article>`).join("") : emptyState("Визитов пока нет", "Они появятся, когда точка будет отмечена готовой.")}`;
 }
 
 function visitHistory(db, storeId) {
@@ -388,140 +507,230 @@ function visitHistory(db, storeId) {
   return rows.sort((a, b) => b.date.localeCompare(a.date));
 }
 
-function historyView(db) {
-  const dates = Object.keys(db.days).sort((a, b) => b.localeCompare(a));
-  if (dates.length === 0) return `<h1>Журнал</h1><p class="lede">Когда закроете первый день, он появится здесь.</p>`;
-  return `<h1>Журнал</h1>
-    ${dates.map((date) => {
-      const day = db.days[date];
-      const done = day.stops.filter((stop) => stop.status === "done").length;
-      const defects = day.stops.reduce((sum, stop) => sum + (Number(stop.visit?.defectQty) || 0), 0);
-      return `<button class="day-row" type="button" data-action="open-day" data-date="${date}">
-        <div class="split"><strong>${esc(prettyDate(date))}</strong><span>${day.status === "done" ? "закрыт" : "в работе"}</span></div>
-        <div class="meta">${done} из ${day.stops.length} · брак ${defects} шт</div>
-      </button>`;
-    }).join("")}`;
+function pageHead(eyebrow, title, lede) {
+  return `<header class="page-head">
+    <p class="eyebrow">${esc(eyebrow)}</p>
+    <h1>${esc(title)}</h1>
+    ${lede ? `<p class="lede">${esc(lede)}</p>` : ""}
+  </header>`;
+}
+
+function publishBar() {
+  return `<section class="publish-bar">
+    <button class="btn primary wide" type="button" data-action="publish-owners">Обновить точки у мерчендайзеров</button>
+    <p class="hint">Новые точки встанут в сегодняшний маршрут. Пройденные визиты, события и предупреждения останутся.</p>
+  </section>`;
+}
+
+function historyView(state, db) {
+  const month = state.month || todayISO().slice(0, 7);
+  const cells = monthCells(month);
+  const week = ["пн", "вт", "ср", "чт", "пт", "сб", "вс"];
+  const grid = cells.map((iso) => {
+    if (!iso) return `<div class="cal-empty"></div>`;
+    const day = db.days[iso];
+    const mine = day ? (db.settings?.door === "merch"
+      ? day.stops.filter((stop) => db.owners?.[stop.storeId] === db.settings.personId || stop.personId === db.settings.personId)
+      : day.stops) : [];
+    const done = mine.filter((stop) => stop.status === "done").length;
+    const defects = mine.reduce((sum, stop) => sum + (Number(stop.visit?.defectQty) || 0), 0);
+    const stays = staysOn(db, iso).length;
+    const cls = [done ? "has-visit" : "", defects ? "has-defect" : "", iso === todayISO() ? "is-today" : ""].filter(Boolean).join(" ");
+    const bits = [];
+    if (done) bits.push(String(done));
+    if (defects) bits.push("брак");
+    if (stays && !done) bits.push("был");
+    return `<button class="cal-day ${cls}" type="button" data-action="open-day" data-date="${iso}">
+      <span>${Number(iso.slice(-2))}</span>
+      <small>${esc(bits.join(" · "))}</small>
+    </button>`;
+  }).join("");
+  return `${pageHead("История", "Журнал", "Точка под числом — закрытый визит. Красная — был брак.")}
+    <section class="month">
+      <div class="cal-nav">
+        <button class="mini" type="button" data-action="cal-shift" data-dir="-1" aria-label="Предыдущий месяц">←</button>
+        <strong>${esc(monthTitle(month))}</strong>
+        <button class="mini" type="button" data-action="cal-shift" data-dir="1" aria-label="Следующий месяц">→</button>
+      </div>
+      <div class="cal-week">${week.map((name) => `<span>${name}</span>`).join("")}</div>
+      <div class="cal">${grid}</div>
+    </section>`;
+}
+
+function journalStops(db, day) {
+  const stops = day?.stops || [];
+  if (db.settings?.door === "merch") {
+    const id = db.settings.personId;
+    return stops.filter((stop) => stop.personId === id || db.owners?.[stop.storeId] === id);
+  }
+  return stops.filter((stop) => stop.status === "done");
+}
+
+function journalOwner(db, stop) {
+  const id = stop.personId || db.owners?.[stop.storeId];
+  return personById(db, id)?.name || "не закреплён";
+}
+
+function journalDetail(state, db, stop, back, date) {
+  const store = storeById(stop.storeId);
+  if (!store) return `<p class="lede">Магазин не найден.</p>`;
+  const when = date || state.date;
+  const visit = stop.visit;
+  const stay = staysOn(db, when).find((row) => row.storeId === store.id && row.personId === (stop.personId || db.owners?.[store.id]));
+  const shots = ["shelf", "warehouse", "defect"].map((kind) => {
+    const label = kind === "shelf" ? "Полка" : kind === "warehouse" ? "Склад" : "Брак";
+    return `<span class="shot" data-shot="${esc(when)}|${esc(store.id)}|${kind}">${label}</span>`;
+  }).join("");
+  const fact = (label, value) => `<div><dt>${label}</dt><dd>${value}</dd></div>`;
+  const supplyIds = db.deliveries?.[when] || [];
+  const supplyQty = Number(db.deliveryQty?.[when]?.[store.id]);
+  const supply = supplyIds.includes(store.id)
+    ? fact("Поставка", esc(Number.isFinite(supplyQty) ? `${supplyQty} шт` : "количество не указано"))
+    : "";
+  const rows = visit
+    ? `${fact("Полка", esc(shelfLabel(visit.shelf)))}
+       ${fact("Склад", esc(String(visit.warehouseQty ?? "—")))}
+       ${fact("Брак", esc(defectText(visit, beersOf(db))))}
+       ${fact("Заказ", esc(`${orderLabel(visit.orderStatus)}${visit.putOnShelf ? " · выставил на полку" : ""}`))}
+       ${visit.defectDate ? fact("К дате", esc(prettyDate(visit.defectDate, { weekday: false }))) : ""}
+       ${visit.note ? fact("Заметка", esc(visit.note)) : ""}
+       ${supply}`
+    : `${fact("Визит", esc(stop.status === "skipped" ? "Точку пропустили." : stop.arrivedAt ? "Был на точке, отметки не закрыты." : "Визита не было."))}${supply}`;
+  const who = `${journalOwner(db, stop)}${stay ? ` · ${stay.to ? formatMinutes(stay.minutes) : "ещё там"}` : ""}`;
+  return `${backLink(back?.action || "close-journal", "", back?.label || "К списку дня")}
+    ${pageHead(prettyDate(when), store.chain, storeLine(store))}
+    <section class="card journal-detail">
+      <p class="journal-who">${esc(who)}</p>
+      <dl class="journal-facts">${rows}</dl>
+      <div class="shot-grid">${shots}</div>
+    </section>`;
 }
 
 function dayView(state, db) {
   const day = db.days[state.date];
-  if (!day) return `<p>День не найден.</p>`;
-  return `<button class="back-btn" type="button" data-action="go" data-view="history">← Журнал</button>
-    <h1 style="margin-top:8px">${esc(prettyDate(state.date))}</h1>
-    <p class="lede">${day.status === "done" ? "День закрыт." : "День ещё открыт."}</p>
-    ${schemeBlock(day.stops)}
-    ${day.stops.map((stop, index) => stopCard(stop, index, state.date, { locked: true })).join("")}
-    <button class="btn ghost wide" type="button" data-action="ask-reset-day" data-date="${state.date}" style="margin-top:16px">Сбросить этот день</button>`;
+  const mine = journalStops(db, day);
+  const picked = state.journalId ? mine.find((stop) => stop.storeId === state.journalId) : null;
+  if (picked) return journalDetail(state, db, picked);
+  const lead = db.settings?.door === "merch";
+  const title = lead ? "Мои точки" : "Закрытые точки";
+  const empty = lead ? "Ваших точек в этот день нет." : "В этот день никто не закрыл точку.";
+  const cards = mine.map((stop) => {
+    const store = storeById(stop.storeId);
+    if (!store) return "";
+    const visit = stop.visit;
+    const supplyQty = Number(db.deliveryQty?.[state.date]?.[store.id]);
+    const supply = (db.deliveries?.[state.date] || []).includes(store.id)
+      ? ` · поставка${Number.isFinite(supplyQty) ? ` ${supplyQty} шт` : ""}`
+      : "";
+    const line = visit
+      ? `Полка: ${shelfLabel(visit.shelf)} · склад ${visit.warehouseQty ?? "—"}${supply}`
+      : `${stop.status === "skipped" ? "Пропуск" : "Без отметки"}${supply}`;
+    return `<button class="card journal-card" type="button" data-action="open-journal" data-id="${esc(store.id)}">
+      <span class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</span>
+      <span class="journal-copy">
+        <strong>${esc(storeLine(store))}</strong>
+        <span class="meta">${esc(journalOwner(db, stop))} · ${esc(line)}</span>
+      </span>
+    </button>`;
+  }).join("");
+  return `${backLink("go", "history", "К журналу")}
+    ${pageHead(prettyDate(state.date), title)}
+    ${cards || `<p class="lede">${empty}</p>`}
+    ${lead && day ? `<button class="btn ghost" type="button" data-action="ask-reset-day" data-date="${state.date}">Сбросить этот день</button>` : ""}`;
 }
 
 function settingsView(db) {
   const options = [`<option value="">Центр Минска</option>`]
     .concat(STORES.map((store) => `<option value="${store.id}" ${db.settings.startStoreId === store.id ? "selected" : ""}>${esc(store.chain)} · ${esc(storeLine(store))}</option>`))
     .join("");
-  const personOptions = [`<option value="" ${db.settings.personId ? "" : "selected"}>Все магазины, как раньше</option>`]
-    .concat((db.people || []).map((person) => `<option value="${esc(person.id)}" ${db.settings.personId === person.id ? "selected" : ""}>${esc(person.name)} · ${person.role === "lead" ? "руководитель" : "мерч"}</option>`))
-    .join("");
-  return `<h1>Настройки</h1>
-    <p class="lede">Уже начатый день не перестраивается. Новые цифры попадут в следующий маршрут.</p>
-    <div class="field">
-      <label for="who">Кто держит этот телефон</label>
-      <select id="who" data-setting="personId">${personOptions}</select>
-      <p class="hint">Руководитель видит все точки и стол. Мерч, за которым закреплены магазины, видит только свои. Пока имя не выбрано, маршрут общий.</p>
-    </div>
-    <div class="field">
-      <label for="api">Адрес общей базы</label>
-      <input id="api" data-setting="apiBase" placeholder="http://192.168.0.10:8787" value="${esc(db.settings.apiBase || "")}">
-      <p class="hint">На каждом телефоне откройте приложение по этому адресу, в одной сети Wi‑Fi. С сайта на GitHub общая база не подключится. Ключ I.R.I.S. лежит на сервере.</p>
-    </div>
-    <div class="field">
-      <label for="llm">Ключ I.R.I.S. на этом телефоне</label>
-      <input id="llm" data-setting="llmKey" type="password" autocomplete="off" placeholder="если сервера нет" value="${esc(db.settings.llmKey || "")}">
-      <p class="hint">I.R.I.S. — информационный разведчик и интеллектуальный синтезатор. Ключ нужен только без сервера и в общую базу не уходит.</p>
-    </div>
-    <button class="btn ghost wide" style="margin-bottom:14px" type="button" data-action="go" data-view="desk">Стол руководителя</button>
-    <div class="field">
-      <div class="label">Точек в обычный день: ${db.settings.maxStops}</div>
+  const back = db.settings?.door === "svetlana" ? ["sveta", "На главную"] : db.settings?.door === "merch" ? ["today", "К сегодняшнему дню"] : ["gate", "К выбору"];
+  const lead = db.settings?.door === "svetlana";
+  return `${backLink("go", back[0], back[1])}
+    ${pageHead("", "Настройки")}
+    ${lead ? `<div class="field">
+      <div class="label">Точек в день: ${db.settings.maxStops}</div>
       <div class="stepper">
         <button class="mini" type="button" data-action="setting-step" data-field="maxStops" data-dir="-1">−</button>
         <input readonly value="${db.settings.maxStops}">
         <button class="mini" type="button" data-action="setting-step" data-field="maxStops" data-dir="1">+</button>
       </div>
-      <p class="hint">Брак, поставка и точки «через день» остаются в маршруте даже сверх лимита.</p>
     </div>
     <div class="field">
-      <div class="label">Мало на складе, если меньше: ${db.settings.lowStock} шт</div>
+      <div class="label">Мало на складе, если меньше ${db.settings.lowStock}</div>
       <div class="stepper">
         <button class="mini" type="button" data-action="setting-step" data-field="lowStock" data-dir="-1">−</button>
         <input readonly value="${db.settings.lowStock}">
         <button class="mini" type="button" data-action="setting-step" data-field="lowStock" data-dir="1">+</button>
       </div>
     </div>
-    <div class="field">
+    ${beerCatalog(db)}` : `<div class="field">
       <label for="start">Откуда выезжаю</label>
       <select id="start" data-setting="startStoreId">${options}</select>
-      <p class="hint">От этой точки считается порядок. В Яндексе старт всё равно ваше текущее место.</p>
     </div>
-    <h2 class="section-title">Как строится маршрут</h2>
-    <ol class="rules">
-      <li>Дата большого брака — точка идёт первой.</li>
-      <li>9-й км и Партизанский 106 ездим через день. Если вчера там уже были, сегодня их нет. Брак и поставка всё равно ставят точку в маршрут.</li>
-      <li>Утренний список поставки — на следующий день эти магазины обязательные, товар нужно выставить.</li>
-      <li>Пустая полка и ноль на складе поднимают точку. Малый остаток занимает только часть дня.</li>
-      <li>Остальные места — магазины, где ещё не были или давно не заезжали.</li>
-      <li>Дальше точки набираются рядом с уже выбранными, а не прыжком через весь город.</li>
-    </ol>
-    <h2 class="section-title">Сброс по дням</h2>
-    <p class="lede">День возвращается к пустому: маршрут, отметки на точках и список поставки за эту дату исчезают. Остальные дни остаются. Число точек, порог склада и старт не меняются.</p>
-    ${resetList(db)}
-    <h2 class="section-title">Отменить начало дня</h2>
-    <p class="lede">Маршрут снова станет планом. Отметки после «Начать работу» снимутся. Список «куда привезут» останется. Это не то же самое, что «Завершить день».</p>
-    <button class="btn ghost wide" type="button" data-action="ask-cancel-day" ${db.days[todayISO()] ? "" : "disabled"}>Отменить начало сегодня</button>
-    ${db.days[todayISO()] ? "" : `<p class="hint">Сейчас рабочий день не включён.</p>`}
-    <h2 class="section-title">Память телефона</h2>
-    <p class="lede">Отметки и фото хранятся в этом браузере. Склад и CRM сюда не подключены. Перед чисткой скачайте копию.</p>
-    <div class="stack">
-      <button class="btn secondary wide" type="button" data-action="export">Скачать копию</button>
-      <label class="btn ghost wide">Восстановить из файла<input class="sr-only" type="file" accept="application/json" data-import></label>
-      <button class="btn ghost wide" type="button" data-action="ask-reset">Стереть всё на этом телефоне</button>
-    </div>`;
+    <button class="btn ghost wide" type="button" data-action="ask-cancel-day" ${db.days[todayISO()] ? "" : "disabled"}>Отменить начало сегодня</button>`}
+    ${db.settings?.signedIn ? doorSwitch() : ""}`;
 }
 
 function isMerch(db) {
-  return currentPerson(db)?.role === "merch";
+  return db.settings?.door === "merch";
 }
 
 function addPointButton(db, date) {
-  if (isMerch(db)) return "";
-  return `<button class="btn ghost wide" style="margin-top:10px" type="button" data-action="open-picker" data-date="${date}">Добавить точку</button>`;
+  if (!isMerch(db)) return "";
+  return `<button class="btn ghost" type="button" data-action="open-picker" data-date="${date}">Добавить точку</button>`;
 }
 
-function deliveryCard(db, today) {
-  const ids = db.deliveries?.[today] || [];
-  const names = ids.map((id) => storeById(id)).filter(Boolean);
-  const merch = isMerch(db);
-  const list = names.length
-    ? `<div class="chips">${names.map((store) => `<span class="chip warn">${esc(store.chain)} · ${esc(store.address)}</span>`).join("")}</div>`
-    : `<p class="hint">${merch ? "Пока пусто. Список появится, когда Светлана его зальёт." : "Пока пусто. Отмеченные магазины встанут в завтрашний маршрут."}</p>`;
-  const button = merch
-    ? ""
-    : `<button class="btn secondary wide" type="button" data-action="open-deliveries" style="margin-top:10px">Отметить магазины</button>`;
+function deliveryNote(db, today) {
+  if (!isMerch(db)) return "";
+  const ids = (db.deliveries?.[today] || []).filter((id) => db.owners?.[id] === db.settings.personId);
+  if (!ids.length) return "";
+  const names = ids.map((id) => {
+    const store = storeById(id);
+    if (!store) return "";
+    const qty = Number(db.deliveryQty?.[today]?.[id]);
+    const amount = Number.isFinite(qty) && qty >= 0 ? ` — ${qty} шт` : "";
+    return `${esc(store.chain)}, ${esc(store.address)}${amount}`;
+  }).filter(Boolean);
+  if (!names.length) return "";
+  return `<section class="card delivery-note">
+    <strong>Сегодня привезут</strong>
+    <p>${names.join("; ")}. В маршрут само не встанет.</p>
+  </section>`;
+}
+function irisCard(db, today) {
+  if (!isMerch(db)) return "";
+  const notes = irisNotices(db, today);
+  const expiring = (notes.expiring || []).map((item) => {
+    const store = storeById(item.storeId);
+    if (!store) return "";
+    const bits = item.lots.map((lot) => `${lot.name} ${lot.qty} шт до ${prettyDate(lot.until, { weekday: false })}`).join("; ");
+    return `<p>${esc(store.chain)}, ${esc(store.address)}: ${esc(bits)}. К сроку склад должен быть пуст — точка встанет раньше.</p>`;
+  }).join("");
+  const reminders = notes.reminders.map((item) => {
+    const store = storeById(item.storeId);
+    if (!store) return "";
+    return `<p>У вас была поставка ${esc(prettyDate(item.date, { weekday: false }))}: ${esc(store.chain)}, ${esc(store.address)}. Нужно расставить пиво.</p>`;
+  }).join("");
+  if (!expiring && !reminders) return "";
   return `<section class="card">
-    <div class="split"><strong>${merch ? "Список от Светланы" : "Куда привезут сегодня"}</strong><span class="meta">${ids.length}</span></div>
-    ${list}
-    ${button}
+    <strong>I.R.I.S.</strong>
+    ${expiring}
+    ${reminders}
   </section>`;
 }
 
 function deliveryView(db) {
   const today = todayISO();
   const selected = new Set(db.deliveries?.[today] || []);
-  return `<button class="back-btn" type="button" data-action="close-deliveries">← Ко дню</button>
+  return `${backLink("close-deliveries", "", "К сегодняшнему дню")}
     <h1 style="margin-top:8px">Куда привезут сегодня</h1>
-    <p class="lede">Нажмите магазин. Завтра эти точки будут обязательными: приехать и выставить товар. Сейчас в списке: ${selected.size}.</p>
+    <p class="lede">Нажмите магазин. Количество бутылок Светлана пишет I.R.I.S. вместе со списком. В маршрут точка сама не встанет. Сейчас в списке: ${selected.size}.</p>
     ${STORES.map((store) => {
       const on = selected.has(store.id);
-      return `<button class="store-row" type="button" data-action="toggle-delivery" data-id="${store.id}" aria-pressed="${on}">
-        <div class="split"><div class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</div><strong>${on ? "В списке" : ""}</strong></div>
+      const qty = Number(db.deliveryQty?.[today]?.[store.id]);
+      const amount = on && Number.isFinite(qty) ? `${qty} шт` : on ? "В списке" : "";
+      return `<button class="store-row" type="button" data-action="toggle-delivery" data-id="${esc(store.id)}" aria-pressed="${on}">
+        <div class="split"><div class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</div><strong>${amount}</strong></div>
         <div>${esc(storeLine(store))}</div>
       </button>`;
     }).join("")}
@@ -558,55 +767,297 @@ function resetList(db) {
     <button class="btn ghost wide" type="button" data-action="ask-reset-days" style="margin-top:12px">Сбросить все дни</button>`;
 }
 
+function doorSwitch() {
+  return `<button class="text-btn" type="button" data-action="switch-door" style="margin-top:22px;font-weight:800">Выйти</button>`;
+}
+
+function passwordCard(state) {
+  if (!state.passwords) return "";
+  const rows = [`Светлана — пароль ${state.passwords.svetlana}`]
+    .concat((state.passwords.merches || []).map((row) => `${row.name} — логин ${row.login}, пароль ${row.password}`));
+  return `<section class="card"><strong>Новые пароли</strong><p class="lede">${rows.map((row) => esc(row)).join("<br>")}</p><p class="hint">Запишите их. Старые больше не подходят.</p></section>`;
+}
+
+function rosterHint(state) {
+  const rows = state.roster?.merches || [];
+  if (!rows.length) return "";
+  return `<p class="hint">${rows.map((row) => `${esc(row.name)} — логин ${esc(row.login)}`).join("<br>")}</p>`;
+}
+
+function gateView(state) {
+  return `<p class="logo">merch beaver</p>
+    ${passwordCard(state)}
+    <div class="doors">
+      <button class="door lead" type="button" data-action="open-login" data-door="svetlana"><strong>Светлана</strong></button>
+      <button class="door" type="button" data-action="open-login" data-door="merch"><strong>Мерчендайзер</strong></button>
+    </div>
+    ${state.loginError ? `<p class="error">${esc(state.loginError)}</p>` : ""}
+    <button class="text-btn" type="button" data-action="reset-access">Задать пароли заново</button>`;
+}
+
+function loginView(state) {
+  const merch = state.loginKind === "merch";
+  return `${backLink("go", "gate", "К выбору")}
+    <h1>${merch ? "Мерчендайзер" : "Светлана"}</h1>
+    ${passwordCard(state)}
+    ${merch ? `<div class="field"><label for="login-user">Логин или имя</label><input id="login-user" autocomplete="username"></div>` : ""}
+    <div class="field"><label for="login-password">Пароль</label><input id="login-password" type="password" autocomplete="current-password" autofocus></div>
+    ${state.loginError ? `<p class="error">${esc(state.loginError)}</p>` : ""}
+    <button class="btn primary wide" type="button" data-action="submit-login">Войти</button>`;
+}
+
+function setupView(state) {
+  const rows = [0, 1, 2].map((index) => `<div class="card">
+      <strong>Мерчендайзер ${index + 1}${index === 2 ? " — можно не заполнять" : ""}</strong>
+      <div class="field"><label for="setup-name-${index}">Имя</label><input id="setup-name-${index}" data-setup-name="${index}" autocomplete="off"></div>
+      <div class="field"><label for="setup-login-${index}">Логин</label><input id="setup-login-${index}" data-setup-login="${index}" autocomplete="off"></div>
+      <div class="field"><label for="setup-password-${index}">Пароль</label><input id="setup-password-${index}" data-setup-password="${index}" type="password" autocomplete="new-password"></div>
+    </div>`).join("");
+  return `<h1>Первый вход</h1>
+    <p class="lede">Один раз задайте пароль Светланы и двух или трёх мерчендайзеров. Пароли сохраняются на этом компьютере и больше не показываются.</p>
+    <div class="field"><label for="setup-svetlana">Пароль Светланы</label><input id="setup-svetlana" type="password" autocomplete="new-password"></div>
+    ${rows}
+    ${state.loginError ? `<p class="error">${esc(state.loginError)}</p>` : ""}
+    <button class="btn primary wide" type="button" data-action="submit-setup">Сохранить вход</button>`;
+}
+
+function presenceText(row) {
+  const place = row.store ? `${row.store.chain}, ${storeLine(row.store)}` : "";
+  const spent = row.minutes ? `, ${formatMinutes(row.minutes)}` : "";
+  if (row.phase === "here") return place ? `на точке ${place}${spent}` : "на точке";
+  if (row.phase === "road") {
+    const which = row.index ? `${row.index}-й точке` : "точке";
+    return place ? `в дороге к ${which}: ${place}` : `в дороге к ${which}`;
+  }
+  if (row.phase === "done") return "закончил работу";
+  return "ещё не начал";
+}
+
+function presenceBlock(db) {
+  const today = todayISO();
+  const rows = whereNow(db, today).map((row) => {
+    const open = (db.stays || []).find((item) => item.personId === row.person.id && !item.to);
+    const minutes = open ? Math.max(1, Math.round((Date.now() - new Date(open.from).getTime()) / 60000)) : 0;
+    return { ...row, minutes };
+  });
+  if (!rows.length) {
+    return `<section class="card presence-board">
+      <h2>Кто где сейчас</h2>
+      <p class="hint">Мерчендайзеры появятся после первого входа.</p>
+    </section>`;
+  }
+  const lines = rows.map((row) => `<div class="presence-row">
+      <span class="pulse status-${esc(row.phase)}" aria-hidden="true"></span>
+      <div>
+        <strong>${esc(row.person.name)}</strong>
+        <div>${esc(presenceText(row))}</div>
+      </div>
+    </div>`).join("");
+  const doneStays = staysOn(db, today).filter((row) => row.to).slice(-8).map((row) => {
+    const person = (db.people || []).find((item) => item.id === row.personId);
+    const store = storeById(row.storeId);
+    const where = store ? `${store.chain}, ${storeLine(store)}` : "";
+    return `<div class="meta">${esc(person?.name || "")} · ${esc(where)} · ${esc(formatMinutes(row.minutes))}</div>`;
+  }).join("");
+  return `<section class="card presence-board">
+    <h2>Кто где сейчас</h2>
+    ${lines}
+    ${doneStays ? `<h2 class="been">Сегодня уже были</h2>${doneStays}` : ""}
+  </section>`;
+}
+
+function defectBoardHtml(db) {
+  const rows = defectBoard(db, todayISO());
+  const head = `<div class="section-row"><h2 class="section-title">Все браки</h2><button class="text-btn" type="button" data-action="order-defects">В очередь маршрутов</button></div>`;
+  if (!rows.length) return `${head}<p class="hint">Открытых браков нет.</p>`;
+  return `${head}${rows.map((row) => {
+    const owner = (db.people || []).find((person) => person.id === row.ownerId);
+    return `<article class="card">
+      <strong>${esc(row.store.chain)}, ${esc(storeLine(row.store))}</strong>
+      <p class="meta">${esc(row.text)}${row.pending && row.defectDate ? ` · с ${esc(prettyDate(row.defectDate, { weekday: false }))}` : ""} · ${esc(owner?.name || "не закреплён")}</p>
+    </article>`;
+  }).join("")}`;
+}
+
+function expiryBoardHtml(db) {
+  const notes = irisNotices(db, todayISO());
+  if (!(notes.expiring || []).length) return "";
+  return `<h2 class="section-title">Срок через 5 дней и меньше</h2>${notes.expiring.map((item) => {
+    const store = storeById(item.storeId);
+    if (!store) return "";
+    const bits = item.lots.map((lot) => `${lot.name}: ${lot.qty} шт до ${prettyDate(lot.until, { weekday: false })}`).join("; ");
+    return `<article class="card"><strong>${esc(store.chain)}, ${esc(storeLine(store))}</strong><p class="meta">${esc(bits)}</p></article>`;
+  }).join("")}`;
+}
+
+function svetaView(db) {
+  return `${pageHead("Сегодня", "Главная")}
+    <div class="action-grid">
+      <button class="btn secondary" type="button" data-action="open-deliveries">Отметить поставку</button>
+      <button class="btn secondary" type="button" data-action="order-defects">Очередь по бракам</button>
+    </div>
+    ${presenceBlock(db)}
+    ${defectBoardHtml(db)}
+    ${expiryBoardHtml(db)}`;
+}
+
+function routeStop(db, storeId, date) {
+  const merches = (db.people || []).filter((person) => person.role !== "lead");
+  for (const person of merches) {
+    const hit = personRoute(db, person.id, date).stops.find((stop) => stop.storeId === storeId);
+    if (hit) return hit;
+  }
+  return (db.days?.[date]?.stops || []).find((stop) => stop.storeId === storeId) || null;
+}
+
+function routesView(state, db) {
+  const today = todayISO();
+  if (state.routePoint) {
+    const stop = routeStop(db, state.routePoint, today);
+    if (stop) return journalDetail(state, db, stop, { action: "close-route-point", label: "К маршрутам" }, today);
+    return `${backLink("close-route-point", "", "К маршрутам")}
+      ${pageHead(prettyDate(today), "Точка")}
+      <p class="lede">Этой точки в сегодняшнем маршруте нет.</p>`;
+  }
+  const merches = (db.people || []).filter((person) => person.role !== "lead");
+  const cards = merches.length
+    ? merches.map((person, index) => {
+      const route = personRoute(db, person.id, today);
+      const lines = route.stops.map((stop, stopIndex) => {
+        const store = storeById(stop.storeId);
+        if (!store) return "";
+        const mark = stop.status === "done" ? "готово" : stop.status === "skipped" ? "пропуск" : stop.arrivedAt ? "на точке" : "";
+        return `<button class="store-row point-hit" type="button" data-action="open-route-point" data-id="${esc(store.id)}" data-person="${esc(person.id)}">
+          <div class="split"><strong>${stopIndex + 1}. ${esc(store.chain)}</strong>${mark ? `<span class="meta">${mark}</span>` : ""}</div>
+          <div>${esc(storeLine(store))}</div>
+          ${chipsHtml(stop, db, today)}
+        </button>`;
+      }).join("");
+      const aside = (db.deliveries?.[today] || []).filter((id) => db.owners?.[id] === person.id && !route.stops.some((stop) => stop.storeId === id)).map((id) => {
+        const store = storeById(id);
+        if (!store) return "";
+        const qty = Number(db.deliveryQty?.[today]?.[id]);
+        const amount = Number.isFinite(qty) && qty >= 0 ? `, ${qty} шт` : "";
+        return `${store.chain}, ${storeLine(store)}${amount}`;
+      }).filter(Boolean);
+      const empty = route.owned === 0
+        ? `<p class="hint">Магазины не закреплены.</p>`
+        : `<p class="hint">На сегодня точек нет.</p>`;
+      const open = state.routePerson ? state.routePerson === person.id : index === 0;
+      return `<section class="route-fold${open ? " is-open is-shown" : ""}">
+        <button type="button" class="chain-sum" data-action="route-toggle" aria-expanded="${open ? "true" : "false"}">
+          <strong>${esc(person.name)}</strong>
+          <span class="chain-meta"><span>${route.stops.length} ${plural(route.stops.length, "точка", "точки", "точек")}</span><i class="chain-chevron" aria-hidden="true"></i></span>
+        </button>
+        <div class="route-panel">
+          <div class="route-clip">
+            <div class="route-split">
+              <div>${lines || empty}${aside.length ? `<p class="hint">Поставка сегодня, в маршрут не встала: ${esc(aside.join("; "))}.</p>` : ""}</div>
+              ${schemeBlock(route.stops)}
+            </div>
+          </div>
+        </div>
+      </section>`;
+    }).join("")
+    : emptyState("Мерчендайзеров нет", "Появятся после первого входа.");
+  return `${pageHead(longDate(today), "Маршруты")}
+    ${publishBar()}
+    <div class="route-folds">${cards}</div>`;
+}
+
 function personById(db, id) {
   return (db.people || []).find((person) => person.id === id) || null;
 }
 
 function deskView(db) {
   const people = db.people || [];
-  const ownerOptions = (selected) => [`<option value="">не закреплён</option>`]
-    .concat(people.filter((person) => person.role !== "lead").map((person) => `<option value="${esc(person.id)}" ${selected === person.id ? "selected" : ""}>${esc(person.name)}</option>`))
-    .join("");
-  const team = people.length
-    ? people.map((person) => `<div class="store-row"><strong>${esc(person.name)}</strong><div class="meta">${person.role === "lead" ? "руководитель" : "мерч"}</div></div>`).join("")
-    : `<p class="hint">Сначала добавьте руководителя и мерчей. Имена можно надиктовать I.R.I.S.</p>`;
-  return `<h1>Стол</h1>
-    <p class="lede">Утро руководителя: кто ездит в какой магазин и куда сегодня везут. Список можно продиктовать I.R.I.S. — в маршрут он попадёт завтра.</p>
-    <button class="btn secondary wide" type="button" data-action="toggle-chat">Написать I.R.I.S.</button>
-    <h2 class="section-title">Люди</h2>
-    ${team}
-    <div class="field">
-      <label for="person-name">Имя</label>
-      <input id="person-name" placeholder="Светлана">
+  const merches = people.filter((person) => person.role !== "lead");
+  const ownerPick = (store) => {
+    const selected = db.owners?.[store.id] || "";
+    const current = merches.find((person) => person.id === selected);
+    const options = [`<button type="button" role="option" data-action="owner-set" data-owner="${esc(store.id)}" data-person="" ${selected ? "" : 'class="is-on"'}>не закреплён</button>`]
+      .concat(merches.map((person) => `<button type="button" role="option" data-action="owner-set" data-owner="${esc(store.id)}" data-person="${esc(person.id)}" ${selected === person.id ? 'class="is-on"' : ""}>${esc(person.name)}</button>`))
+      .join("");
+    return `<div class="owner-pick" data-store="${esc(store.id)}">
+      <button type="button" class="owner-face" data-action="owner-open" aria-haspopup="listbox" aria-expanded="false"><span>${esc(current?.name || "не закреплён")}</span></button>
+      <div class="owner-menu" data-store="${esc(store.id)}" role="listbox" hidden>${options}</div>
+    </div>`;
+  };
+  const team = merches.length
+    ? merches.map((person) => `<span class="person-name">${esc(person.name)}</span>`).join("")
+    : `<p class="hint">Имена появятся после первого входа.</p>`;
+  const chains = [...new Set(STORES.map((store) => store.chain))];
+  const blocks = chains.map((chain) => {
+    const rows = STORES.filter((store) => store.chain === chain).map((store) => `<div class="assign">
+      <span class="assign-place">
+        <strong class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</strong>
+        <span class="addr">${esc(storeLine(store))}</span>
+      </span>
+      ${ownerPick(store)}
+    </div>`).join("");
+    const count = STORES.filter((store) => store.chain === chain).length;
+    return `<section class="chain-fold">
+      <button type="button" class="chain-sum" data-action="chain-toggle" aria-expanded="false">
+        <strong>${esc(chain)}</strong>
+        <span class="chain-meta"><span>${count}</span><i class="chain-chevron" aria-hidden="true"></i></span>
+      </button>
+      <div class="chain-panel">
+        <div class="chain-clip"><div class="assign-list">${rows}</div></div>
+      </div>
+    </section>`;
+  }).join("");
+  return `${pageHead("Закрепления", "Люди и магазины")}
+    ${publishBar()}
+    <h2 class="section-title">Мерчендайзеры</h2>
+    <div class="people-row">${team}</div>
+    ${blocks}`;
+}
+
+function plainTalk(text) {
+  return String(text || "")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/__(.+?)__/g, "$1")
+    .replace(/^#{1,6}\s+/gm, "");
+}
+
+function irisView(state, db) {
+  const lines = chatThread(db).map((message) => message.role === "user"
+    ? `<div class="gpt-msg user">${esc(message.content)}</div>`
+    : `<div class="gpt-msg bot"><span class="who">I.R.I.S.</span><div class="say">${esc(plainTalk(message.content))}</div></div>`).join("");
+  const waiting = state.chatBusy ? `<div class="gpt-msg bot"><span class="who">I.R.I.S.</span><div class="say"><span class="tg-dots" aria-label="печатает"><i></i><i></i><i></i></span></div></div>` : "";
+  return `<section class="gpt">
+    <div class="gpt-log${lines ? "" : " is-empty"}">
+      <div class="gpt-thread">
+        ${lines || `<p class="gpt-empty">Чем помочь по точкам?</p>`}
+        ${waiting}
+      </div>
     </div>
-    <div class="field">
-      <label for="person-role">Роль</label>
-      <select id="person-role">
-        <option value="lead">Руководитель</option>
-        <option value="merch">Мерч</option>
-      </select>
+    <div class="gpt-compose">
+      <textarea data-chat-input placeholder="Сообщение">${esc(state.chatDraft || "")}</textarea>
+      <button class="gpt-send" type="button" data-action="send-chat" ${state.chatBusy ? "disabled" : ""}>↑</button>
     </div>
-    <button class="btn primary wide" type="button" data-action="add-person">Добавить человека</button>
-    <h2 class="section-title">Кто ездит в магазин</h2>
-    ${STORES.map((store) => `<div class="store-row">
-      <div class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</div>
-      <div>${esc(storeLine(store))}</div>
-      <select data-owner="${esc(store.id)}" style="margin-top:8px">${ownerOptions(db.owners?.[store.id] || "")}</select>
-    </div>`).join("")}`;
+  </section>`;
+}
+
+function guideView() {
+  return `${pageHead("Как устроено", "Инструкция")}
+    <ol class="rules">
+      <li>Поставка. Светлана кидает Ирис список магазинов в чат. Ирис сама ставит их на сегодня. В маршрут поставка не обязана встать: это сообщение, кому привезут.</li>
+      <li>Точки. «Передай Гиппо на Некрасова Артёму» — Ирис снимает магазин у прежнего и закрепляет за новым. «Сними с Евгения Санта, Макаёнка» — точка остаётся ничьей.</li>
+      <li>Сорта. «Добавь Светлое, 30 дней» или «убери сорт». Срок считает только по тому, что назвала Светлана. За 5 дней до конца точка поднимается, чтобы склад опустел.</li>
+      <li>День. «В обычный день 8 точек». «Мало на складе, если меньше 4». Брак, срок и «через день» остаются даже сверх лимита.</li>
+      <li>Брак. Дата большого брака ставит точку первой. «Перестрой по бракам» — Ирис переставляет очередь, Светлана видит все браки, не только точки внутри маршрута.</li>
+      <li>Маршрут. Мерчендайзер просит Ирис собрать свой день. Светлане личный объезд она не строит, только показывает, у кого какой. 9-й км и Партизанский 106 — через день.</li>
+      <li>Где человек. «Где Евгений» — на точке, в дороге к какой по счёту и в какой магазин, закончил или ещё не выехал.</li>
+      <li>Полка. Пустая полка и ноль на складе поднимают точку. Если на складе пиво есть, а на полке его нет, точка тоже ближе к началу. Дальше — где давно не были.</li>
+      <li>Журнал. Фото визита и отметки остаются на этом телефоне и на другой не уходят.</li>
+      <li>Чего нет. Заявок по продажам в программе нет. Пятничную нагрузку Ирис не придумывает.</li>
+    </ol>`;
 }
 
 function chatHtml(state, db) {
-  if (!state.chatOpen) return "";
-  const lines = (db.chat || []).map((message) => `<div class="bubble ${message.role === "user" ? "user" : ""}">${esc(message.content)}</div>`).join("");
-  return `<section class="sheet chat-sheet">
-    <div class="split"><h2>I.R.I.S.</h2><button class="text-btn" type="button" data-action="toggle-chat">Закрыть</button></div>
-    <p class="hint">I.R.I.S. — информационный разведчик и интеллектуальный синтезатор. Чат для руководителя и мерчей: меняет поставки, людей и число точек. Светлану не заменяет.</p>
-    <div class="chat-log">${lines || `<p class="hint">Например: «поставка сегодня Гиппо Некрасова и Санта Толбухина».</p>`}${state.chatBusy ? `<p class="hint">Смотрю данные…</p>` : ""}</div>
-    <div class="chat-compose">
-      <textarea data-chat-input placeholder="Поставка, люди или число точек" ${state.chatBusy ? "disabled" : ""}>${esc(state.chatDraft || "")}</textarea>
-      <button class="btn primary" type="button" data-action="send-chat" ${state.chatBusy ? "disabled" : ""}>Отправить</button>
-    </div>
-  </section>`;
+  if (!state.chatOpen || state.view === "iris") return "";
+  return irisView(state, db);
 }
 
 function overlayHtml(state, db) {
@@ -646,73 +1097,105 @@ function sideHtml(state, db, today) {
   const day = db.days[date];
   const plan = day || planDay(date, db);
   if (["today", "tomorrow", "visit", "day"].includes(state.view) && plan.stops?.length) {
-    return `<h2>Карта</h2>${schemeBlock(plan.stops)}<ol class="rules"><li>Красный номер — брак, ехать первым.</li><li>Жёлтый — поставка или мало товара.</li><li>Зелёный — обычный контроль.</li></ol>`;
+    return `<h2>Карта</h2>${schemeBlock(plan.stops)}<ol class="rules"><li>Красный номер — брак, ехать первым.</li><li>Жёлтый — мало товара.</li><li>Зелёный — обычный контроль.</li></ol>`;
   }
-  return `<h2>Правила</h2><ol class="rules"><li>Брак в указанный день — первая точка.</li><li>Список поставки с утра — выкладка на следующий день.</li><li>9-й км и Партизанский 106 — через день.</li><li>Дальше остатки и магазины, где давно не были.</li><li>Ссылка Яндекса начинается от вашего места.</li></ol>`;
+  return `<h2>Правила</h2><ol class="rules"><li>Брак в указанный день — первая точка.</li><li>За 5 дней до срока пива точка идёт раньше, чтобы склад опустел.</li><li>Поставка — сообщение I.R.I.S., не обязательный маршрут.</li><li>9-й км и Партизанский 106 — через день.</li><li>Дальше магазины, где давно не были.</li></ol>`;
 }
 
 export function render(state, db) {
   const today = todayISO();
   const main = {
+    gate: () => gateView(state),
+    login: () => loginView(state),
+    setup: () => setupView(state),
+    sveta: () => svetaView(db),
+    routes: () => routesView(state, db),
     today: () => todayView(state, db, today),
     tomorrow: () => tomorrowView(db, today),
     visit: () => visitView(state, db),
     deliveries: () => deliveryView(db),
     stores: () => storesView(state, db),
     store: () => storeView(state, db),
-    history: () => historyView(db),
+    history: () => historyView(state, db),
     day: () => dayView(state, db),
+    iris: () => irisView(state, db),
+    guide: () => guideView(),
     desk: () => deskView(db),
     settings: () => settingsView(db),
   }[state.view] || (() => todayView(state, db, today));
 
-  const keptMap = document.querySelector("iframe.route-map");
-  if (keptMap) keptMap.remove();
+  const keptMaps = takeRouteMaps();
+  const open = Boolean(db.settings?.signedIn) && !["gate", "login", "setup"].includes(state.view);
   document.getElementById("main").innerHTML = main();
+  revealVisitStep();
   const overlay = document.getElementById("overlay");
   if (overlay) overlay.innerHTML = overlayHtml(state, db);
-  document.getElementById("side").innerHTML = sideHtml(state, db, today);
-  mountRouteMap(keptMap);
-  document.getElementById("rail").innerHTML = rail(state, db);
-  document.getElementById("tabbar").innerHTML = tabs(state, db);
+  document.getElementById("side").innerHTML = open ? sideHtml(state, db, today) : "";
+  mountRouteMap(keptMaps);
+  document.getElementById("rail").innerHTML = open ? rail(state, db) : `<p class="logo">merch beaver</p>`;
+  document.getElementById("tabbar").innerHTML = open ? tabs(state, db) : "";
   document.body.dataset.view = state.view;
+  document.body.dataset.auth = open ? "in" : "out";
+  document.body.dataset.door = db.settings?.door || "";
+  const logo = document.querySelector(".brandbar .logo");
+  if (logo) logo.textContent = "merch beaver";
 }
 
-function mountRouteMap(kept) {
-  const slots = [...document.querySelectorAll(".map-slot")];
-  if (slots.length === 0) return;
-  const visible = slots.find((slot) => slot.getClientRects().length > 0) || slots[0];
-  const url = visible.dataset.src;
-  if (!url) return;
-  const frame = kept || document.createElement("iframe");
-  frame.className = "route-map";
-  frame.title = "Карта маршрута";
-  frame.loading = "eager";
-  if (frame.dataset.src !== url) {
-    frame.dataset.src = url;
-    frame.src = url;
+export function takeRouteMaps() {
+  return [...document.querySelectorAll("iframe.route-map")].map((frame) => {
+    frame.remove();
+    return frame;
+  });
+}
+
+export function mountRouteMap(kept = []) {
+  const pool = Array.isArray(kept) ? kept.slice() : [];
+  for (const slot of document.querySelectorAll(".map-slot")) {
+    const box = slot.getBoundingClientRect();
+    if (box.height < 40 || box.width < 40) continue;
+    const url = slot.dataset.src;
+    if (!url) continue;
+    let frame = slot.querySelector("iframe.route-map");
+    if (frame && frame.dataset.src === url) continue;
+    const index = pool.findIndex((item) => item.dataset.src === url);
+    frame = index >= 0 ? pool.splice(index, 1)[0] : document.createElement("iframe");
+    frame.className = "route-map";
+    frame.title = "Карта маршрута";
+    frame.loading = "eager";
+    if (frame.dataset.src !== url) {
+      frame.dataset.src = url;
+      frame.src = url;
+    }
+    slot.replaceChildren(frame);
   }
-  visible.replaceChildren(frame);
 }
 
 function navCurrent(state) {
-  return state.view === "deliveries" ? "today" : state.view;
+  if (state.view === "deliveries") return "sveta";
+  if (state.view === "desk") return "desk";
+  if (state.view === "routes") return "routes";
+  if (state.view === "day") return "history";
+  if (state.view === "iris") return "iris";
+  if (state.view === "guide") return "guide";
+  if (state.view === "visit") return "today";
+  if (state.view === "store") return state.returnView === "stores" ? "stores" : "today";
+  return state.view;
 }
 
 function navItems(db) {
-  const items = [["today", "Сегодня"], ["tomorrow", "Завтра"], ["stores", "Точки"], ["history", "Журнал"]];
-  const person = personById(db, db.settings?.personId);
-  if (person?.role === "lead") items.splice(1, 0, ["desk", "Стол"]);
-  return items;
+  if (db.settings?.door === "svetlana") return [["sveta", "Главная", "Главная"], ["routes", "Маршруты", "Маршруты"], ["desk", "Люди", "Люди и магазины"], ["history", "Журнал", "Журнал"], ["iris", "I.R.I.S.", "I.R.I.S."], ["guide", "Инструкция", "Инструкция"]];
+  if (db.settings?.door === "merch") return [["today", "Сегодня", "Сегодня"], ["tomorrow", "Завтра", "Завтра"], ["stores", "Точки", "Точки"], ["history", "Журнал", "Журнал"], ["iris", "I.R.I.S.", "I.R.I.S."], ["guide", "Инструкция", "Инструкция"]];
+  return [];
 }
 
 function tabs(state, db) {
   const current = navCurrent(state);
-  return navItems(db).map(([view, label]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${label}</button>`).join("");
+  return navItems(db).map(([view, short]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${short}</button>`).join("");
 }
 
 function rail(state, db) {
   const items = navItems(db).concat([["settings", "Настройки"]]);
   const current = navCurrent(state);
-  return `<p class="logo">merch</p>${items.map(([view, label]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${label}</button>`).join("")}<button type="button" data-action="toggle-chat">I.R.I.S.</button>`;
+  const account = db.settings?.door === "svetlana" ? "Светлана" : (currentPerson(db)?.name || "");
+  return `<p class="logo">merch beaver</p>${account ? `<p class="rail-account">${esc(account)}</p>` : ""}${items.map(([view, short, label]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${label || short}</button>`).join("")}`;
 }

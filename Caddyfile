@@ -1,0 +1,13 @@
+merch.example.com {
+	# Живые обновления (Server-Sent Events): без сжатия и без буфера, иначе события придут пачкой.
+	@events path /api/events
+	handle @events {
+		reverse_proxy merch:8787 {
+			flush_interval -1
+		}
+	}
+	handle {
+		encode gzip
+		reverse_proxy merch:8787
+	}
+}

@@ -1,0 +1,33 @@
+# Пример для сервера в интернете: merch + Caddy (сам получает HTTPS-сертификат).
+# 1) В Caddyfile замените merch.example.com на свой домен.
+# 2) Положите ключ в server/.env (OPENROUTER_API_KEY=...).
+# 3) docker compose up -d
+services:
+  merch:
+    build: .
+    restart: unless-stopped
+    env_file: server/.env
+    environment:
+      MERCH_TRUST_PROXY: "1"
+      MERCH_HSTS: "1"
+      MERCH_ALLOW_RESET: "0"
+    volumes:
+      - merch-data:/app/server/data
+    expose:
+      - "8787"
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+    depends_on:
+      - merch
+
+volumes:
+  merch-data:
+  caddy-data:
