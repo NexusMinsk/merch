@@ -1,5 +1,5 @@
-const CACHE = "merch-68";
-const FILES = ["./index.html", "./css/app.css", "./js/app.js", "./js/ui.js", "./js/model.js", "./js/db.js", "./js/guides.js", "./js/shots.js", "./js/agent.js", "./js/sync.js", "./js/iris-actions.js", "./manifest.webmanifest", "./icon.svg"];
+const CACHE = "merch-69";
+const FILES = ["./index.html", "./css/app.css", "./js/app.js", "./js/ui.js", "./js/model.js", "./js/db.js", "./js/guides.js", "./js/shots.js", "./js/agent.js", "./js/sync.js", "./js/iris-actions.js", "./js/export.js", "./js/snapshot.js", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {
   event.waitUntil(caches.open(CACHE).then((cache) => cache.addAll(FILES)));

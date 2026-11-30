@@ -668,7 +668,8 @@ function settingsView(db) {
       <select id="start" data-setting="startStoreId">${options}</select>
     </div>
     <button class="btn ghost wide" type="button" data-action="ask-cancel-day" ${db.days[todayISO()] ? "" : "disabled"}>Отменить начало сегодня</button>`}
-    ${db.settings?.signedIn ? doorSwitch() : ""}`;
+    ${db.settings?.signedIn ? doorSwitch() : ""}
+    <button class="btn ghost wide" type="button" data-action="export-local">Выгрузить данные</button>`;
 }
 
 function isMerch(db) {
@@ -792,7 +793,8 @@ function gateView(state) {
       <button class="door" type="button" data-action="open-login" data-door="merch"><strong>Мерчендайзер</strong></button>
     </div>
     ${state.loginError ? `<p class="error">${esc(state.loginError)}</p>` : ""}
-    <button class="text-btn" type="button" data-action="reset-access">Задать пароли заново</button>`;
+    <button class="text-btn" type="button" data-action="reset-access">Задать пароли заново</button>
+    <button class="btn ghost wide" type="button" data-action="export-local">Выгрузить данные</button>`;
 }
 
 function loginView(state) {

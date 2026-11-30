@@ -1529,6 +1529,10 @@ document.addEventListener("click", (event) => {
     shareSoon();
   } else if (action === "export") {
     exportCopy();
+  } else if (action === "export-local") {
+    // Выгрузка «как есть» для переноса на сервер: только чтение, работает и без входа.
+    import("./export.js").then((mod) => mod.openExportModal()).catch(() => toast("Выгрузка не открылась"));
+    return;
   } else if (action === "ask-reset-day") {
     if (!date) return;
     state.confirmDate = date;
