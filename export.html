@@ -1,0 +1,146 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex">
+<title>merch — копия данных с телефона</title>
+<style>
+  body { font: 16px/1.45 system-ui, sans-serif; margin: 0; padding: 16px; background: #f6f4ef; color: #1d1d1b; }
+  h1 { font-size: 20px; margin: 0 0 8px; }
+  .card { background: #fff; border-radius: 12px; padding: 16px; margin: 12px 0; box-shadow: 0 1px 3px rgba(0,0,0,.08); }
+  button { display: block; width: 100%; min-height: 48px; margin: 8px 0; border: 0; border-radius: 10px; font-size: 16px; background: #1d1d1b; color: #fff; }
+  button.secondary { background: #e7e3da; color: #1d1d1b; }
+  pre { white-space: pre-wrap; word-break: break-word; font-size: 13px; margin: 0; }
+  .muted { color: #6b675f; font-size: 14px; }
+</style>
+</head>
+<body>
+<h1>Копия данных merch с этого телефона</h1>
+<p class="muted">Страница только читает данные этого браузера и ничего не меняет и не отправляет. Откройте её в том же браузере (или в установленном приложении), где раньше работали с merch.</p>
+<div class="card"><pre id="summary">Читаю данные…</pre></div>
+<div class="card">
+  <button id="download" disabled>Скачать файл</button>
+  <button id="share" class="secondary" disabled hidden>Отправить файл (Telegram, почта)</button>
+  <button id="copy" class="secondary" disabled>Скопировать текст</button>
+</div>
+<script>
+(async () => {
+  const out = document.getElementById("summary");
+  const KEEP = /^(merch|obhod)/;
+
+  function blobToDataUrl(blob) {
+    return new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(blob);
+    });
+  }
+
+  async function plain(value) {
+    if (value instanceof Blob) return { __blob: true, type: value.type, data: await blobToDataUrl(value) };
+    if (Array.isArray(value)) return Promise.all(value.map(plain));
+    if (value && typeof value === "object") {
+      const next = {};
+      for (const [key, item] of Object.entries(value)) next[key] = await plain(item);
+      return next;
+    }
+    return value;
+  }
+
+  // Открыть базу, не создавая её: если базы нет, отменяем создание.
+  function readIdb(name, storeName) {
+    return new Promise((resolve) => {
+      setTimeout(() => resolve({ error: "timeout" }), 8000);
+      let req;
+      try { req = indexedDB.open(name); } catch (error) { resolve({ error: String(error) }); return; }
+      req.onupgradeneeded = () => { req.transaction.abort(); };
+      req.onerror = () => resolve({ missing: true });
+      req.onblocked = () => resolve({ error: "blocked" });
+      req.onsuccess = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(storeName)) { db.close(); resolve({ rows: [] }); return; }
+        const tx = db.transaction(storeName, "readonly");
+        const all = tx.objectStore(storeName).getAll();
+        all.onsuccess = async () => { const rows = await plain(all.result || []); db.close(); resolve({ rows }); };
+        all.onerror = () => { db.close(); resolve({ error: String(all.error) }); };
+      };
+    });
+  }
+
+  const storage = {};
+  const otherKeys = [];
+  try {
+    for (let i = 0; i < localStorage.length; i += 1) {
+      const key = localStorage.key(i);
+      if (KEEP.test(key)) storage[key] = localStorage.getItem(key);
+      else otherKeys.push(key);
+    }
+  } catch (error) {
+    storage.__error = String(error);
+  }
+
+  const payload = {
+    kind: "merch-phone-export",
+    exportedAt: new Date().toISOString(),
+    origin: location.origin,
+    href: location.href,
+    userAgent: navigator.userAgent,
+    standalone: matchMedia("(display-mode: standalone)").matches || navigator.standalone === true,
+    localStorage: storage,
+    otherLocalStorageKeys: otherKeys,
+    indexedDb: {
+      guides: await readIdb("merch-guides", "guides"),
+      shots: await readIdb("merch-shots", "shots"),
+    },
+  };
+
+  let db = null;
+  const rawMain = storage["merch.v1"] || storage["obhod.v2"] || storage["obhod.v1"];
+  try { db = rawMain ? JSON.parse(rawMain) : null; } catch { db = null; }
+  const days = db?.days ? Object.keys(db.days).sort() : [];
+  const visits = days.reduce((sum, date) => sum + (db.days[date]?.stops || []).filter((s) => s.visit).length, 0);
+  const owners = db?.owners ? Object.keys(db.owners).length : 0;
+  const person = (db?.people || []).find((p) => p.id === db?.settings?.personId);
+  out.textContent = [
+    `Адрес: ${location.origin}${payload.standalone ? " (установленное приложение)" : ""}`,
+    `Ключи: ${Object.keys(storage).join(", ") || "нет данных merch"}`,
+    db ? `Дней: ${days.length}${days.length ? ` (${days[0]} … ${days[days.length - 1]})` : ""}` : "",
+    db ? `Визитов с отметками: ${visits}` : "",
+    db ? `Отметок по магазинам: ${Object.keys(db.signals || {}).length}` : "",
+    db ? `Закреплено магазинов: ${owners}` : "",
+    db ? `Люди: ${(db.people || []).map((p) => `${p.name} (${p.id})`).join(", ") || "—"}` : "",
+    db ? `Выбран: ${person ? person.name : db?.settings?.personId || "—"}` : "",
+    `Фото входа: ${payload.indexedDb.guides.rows?.length ?? 0}, фото визитов: ${payload.indexedDb.shots.rows?.length ?? 0}`,
+  ].filter(Boolean).join("\n");
+
+  const text = JSON.stringify(payload);
+  const fileName = `merch-phone-${new Date().toISOString().slice(0, 10)}.json`;
+  const file = new File([text], fileName, { type: "application/json" });
+
+  const download = document.getElementById("download");
+  download.disabled = false;
+  download.onclick = () => {
+    const link = document.createElement("a");
+    link.href = URL.createObjectURL(file);
+    link.download = fileName;
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(() => { URL.revokeObjectURL(link.href); link.remove(); }, 1000);
+  };
+
+  const share = document.getElementById("share");
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    share.hidden = false;
+    share.disabled = false;
+    share.onclick = () => navigator.share({ files: [file], title: fileName }).catch(() => {});
+  }
+
+  const copy = document.getElementById("copy");
+  copy.disabled = false;
+  copy.onclick = () => navigator.clipboard.writeText(text).then(() => { copy.textContent = "Скопировано"; }, () => { copy.textContent = "Не скопировалось — скачайте файл"; });
+})();
+</script>
+</body>
+</html>
