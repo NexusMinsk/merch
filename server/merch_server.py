@@ -212,7 +212,7 @@ def from_this_computer(handler):
     """Сброс паролей только с самого компьютера. Запрос через прокси (Caddy, nginx) локальным не считается."""
     if not env_flag("MERCH_ALLOW_RESET", True):
         return False
-    for header in ("X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Host"):
+    for header in ("X-Forwarded-For", "X-Real-IP", "Forwarded", "X-Forwarded-Host", "CF-Connecting-IP", "CF-Ray", "CDN-Loop"):
         if handler.headers.get(header):
             return False
     if env_flag("MERCH_TRUST_PROXY"):
