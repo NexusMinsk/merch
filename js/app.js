@@ -327,7 +327,35 @@ function shareSoon() {
   });
 }
 
+function isGitHubPages() {
+  return typeof location !== "undefined" && /\.github\.io$/i.test(location.hostname);
+}
+
+/** На Pages нет сервера и паролей: сразу Евгений, без экрана Светлана/мерч. */
+function openPagesMerch() {
+  rememberPeople([
+    { id: "svetlana", name: "Светлана", role: "lead" },
+    { id: "m-jay7cvc2", name: "Евгений", role: "merch" },
+    { id: "m-art02", name: "Артем", role: "merch" },
+  ]);
+  db.settings.token = "";
+  db.settings.door = "merch";
+  db.settings.signedIn = true;
+  db.settings.personId = "m-jay7cvc2";
+  state.loginError = "";
+  state.view = "today";
+  persist();
+}
+
 function signOut(message) {
+  if (isGitHubPages()) {
+    openPagesMerch();
+    state.confirm = null;
+    state.chatOpen = false;
+    state.chatBusy = false;
+    draw();
+    return;
+  }
   const token = db.settings.token;
   db.settings.door = "";
   db.settings.signedIn = false;
@@ -1756,7 +1784,9 @@ if ("serviceWorker" in navigator && location.protocol.startsWith("http")) {
   navigator.serviceWorker.register("sw.js").catch(() => {});
 }
 
-if (db.settings.signedIn && !db.settings.token && typeof location !== "undefined" && location.protocol.startsWith("http")) {
+if (isGitHubPages()) {
+  openPagesMerch();
+} else if (db.settings.signedIn && !db.settings.token && typeof location !== "undefined" && location.protocol.startsWith("http")) {
   db.settings.signedIn = false;
   db.settings.door = "";
   db.settings.personId = null;
@@ -1766,7 +1796,7 @@ if (db.settings.signedIn && !db.settings.token && typeof location !== "undefined
 
 if (db.settings.signedIn && db.settings.door === "svetlana") state.view = "sveta";
 else if (db.settings.signedIn && db.settings.door === "merch") state.view = "today";
-else {
+else if (!isGitHubPages()) {
   state.view = "gate";
   fetch(authUrl("/api/health")).then((response) => response.json()).then((data) => {
     if (data.needsSetup && !db.settings.signedIn && state.view === "gate") {

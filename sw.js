@@ -1,4 +1,4 @@
-const CACHE = "merch-69";
+const CACHE = "merch-70";
 const FILES = ["./index.html", "./css/app.css", "./js/app.js", "./js/ui.js", "./js/model.js", "./js/db.js", "./js/guides.js", "./js/shots.js", "./js/agent.js", "./js/sync.js", "./js/iris-actions.js", "./js/export.js", "./js/snapshot.js", "./manifest.webmanifest", "./icon.svg"];
 
 self.addEventListener("install", (event) => {
