@@ -250,7 +250,7 @@ export const REASONS = {
   everyOther: { label: "Через день", tone: "info" },
 };
 
-const REASON_ORDER = ["defect", "expiry", "delivery", "deliveryHint", "backstock", "stockout", "emptyShelf", "lowStock", "orderCheck", "pin", "everyOther", "control"];
+const REASON_ORDER = ["defect", "delivery", "deliveryHint", "expiry", "backstock", "stockout", "emptyShelf", "lowStock", "orderCheck", "pin", "everyOther", "control"];
 
 export function primaryReason(reasons) {
   return REASON_ORDER.find((key) => reasons.includes(key)) || "control";
@@ -483,20 +483,14 @@ export function startPoint(settings) {
 
 function arrange(chosen, start) {
   const defects = chosen.filter((item) => item.reasons.includes("defect"));
-  const expiry = chosen.filter((item) => !item.reasons.includes("defect") && item.reasons.includes("expiry"));
-  const delivery = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && item.reasons.includes("delivery"));
-  const back = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("delivery") && item.reasons.includes("backstock"));
-  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("delivery") && !item.reasons.includes("backstock"));
+  const delivery = chosen.filter((item) => !item.reasons.includes("defect") && item.reasons.includes("delivery"));
+  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("delivery"));
   const defectPath = defects.length ? twoOpt(nearestNeighbor(defects, start), start) : [];
   let anchor = defectPath.length ? defectPath[defectPath.length - 1].store : start;
-  const expiryPath = expiry.length ? twoOpt(nearestNeighbor(expiry, anchor), anchor) : [];
-  anchor = expiryPath.length ? expiryPath[expiryPath.length - 1].store : anchor;
   const deliveryPath = delivery.length ? twoOpt(nearestNeighbor(delivery, anchor), anchor) : [];
   anchor = deliveryPath.length ? deliveryPath[deliveryPath.length - 1].store : anchor;
-  const backPath = back.length ? twoOpt(nearestNeighbor(back, anchor), anchor) : [];
-  anchor = backPath.length ? backPath[backPath.length - 1].store : anchor;
   const restPath = rest.length ? twoOpt(nearestNeighbor(rest, anchor), anchor) : [];
-  return [...defectPath, ...expiryPath, ...deliveryPath, ...backPath, ...restPath];
+  return [...defectPath, ...deliveryPath, ...restPath];
 }
 
 function applyManualOrder(stops, orderIds, start) {
@@ -504,10 +498,8 @@ function applyManualOrder(stops, orderIds, start) {
   const rank = new Map(orderIds.map((id, index) => [id, index]));
   const key = (item) => {
     if (item.reasons.includes("defect") && !rank.has(item.storeId)) return -1000;
-    if (item.reasons.includes("expiry") && !rank.has(item.storeId)) return -500;
     if (item.reasons.includes("delivery") && !rank.has(item.storeId)) return -400;
     if (rank.has(item.storeId)) return rank.get(item.storeId);
-    if (item.tier <= 1) return 500;
     return 1000;
   };
   return stops.slice().sort((a, b) => key(a) - key(b) || a.tier - b.tier);
@@ -858,10 +850,11 @@ export function planDay(date, db) {
   let chosen;
   let mode = "priority";
 
+  const max = settings.maxStops || 8;
   if (!informed && pinned.size === 0 && !due) {
     mode = "first";
     const path = nearestNeighbor(assessed, start);
-    chosen = twoOpt(path.slice(0, settings.maxStops), start);
+    chosen = twoOpt(path.slice(0, max), start);
   } else {
     const handed = new Set(override.hand || []);
     for (const item of assessed) {
@@ -871,17 +864,43 @@ export function planDay(date, db) {
         item.primary = primaryReason(item.reasons);
       }
     }
-    const must = assessed.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("delivery") || item.reasons.includes("everyOther") || pinned.has(item.storeId));
-    const mustIds = new Set(must.map((item) => item.storeId));
-    const pool = assessed.filter((item) => !mustIds.has(item.storeId) && (
-      item.reasons.includes("stockout") || item.reasons.includes("backstock") || cooledDown(item)
+    // Приоритет слотов: 1) брак, 2) поставка, 3) всё остальное (включая «ещё не были») до лимита точек.
+    const take = (list, limit) => {
+      const out = [];
+      for (const item of list) {
+        if (out.length >= limit) break;
+        out.push(item);
+      }
+      return out;
+    };
+    const defects = assessed
+      .filter((item) => item.reasons.includes("defect") || pinned.has(item.storeId))
+      .sort((a, b) => b.score - a.score || a.tier - b.tier);
+    const picked = take(defects, max);
+    const pickedIds = new Set(picked.map((item) => item.storeId));
+    const deliveries = assessed
+      .filter((item) => !pickedIds.has(item.storeId) && item.reasons.includes("delivery"))
+      .sort((a, b) => b.score - a.score || a.tier - b.tier);
+    for (const item of take(deliveries, max - picked.length)) {
+      picked.push(item);
+      pickedIds.add(item.storeId);
+    }
+    const rest = assessed.filter((item) => !pickedIds.has(item.storeId) && (
+      item.reasons.includes("expiry")
+      || item.reasons.includes("everyOther")
+      || item.reasons.includes("stockout")
+      || item.reasons.includes("backstock")
+      || item.reasons.includes("emptyShelf")
+      || item.reasons.includes("lowStock")
+      || item.reasons.includes("orderCheck")
+      || cooledDown(item)
     ));
-    const filled = clusterFill(must, pool, Math.max(0, settings.maxStops - must.length), start);
-    chosen = must.concat(filled);
+    const filled = clusterFill(picked, rest, Math.max(0, max - picked.length), start);
+    chosen = picked.concat(filled);
     chosen = override.order?.length ? applyManualOrder(chosen, override.order, start) : arrange(chosen, start);
   }
 
-  const mustCount = chosen.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("delivery")).length;
+  const mustCount = chosen.filter((item) => item.reasons.includes("defect") || item.reasons.includes("delivery")).length;
 
   return {
     date,
