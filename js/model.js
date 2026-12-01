@@ -66,6 +66,19 @@ export function adoptStores(list) {
   return added;
 }
 
+/** Локальный каталог Pages: спрятать удалённые id из STORES (после перезагрузки builtins снова в модуле). */
+export function applyRemovedStores(removedIds) {
+  const removed = new Set((Array.isArray(removedIds) ? removedIds : []).map(String).filter(Boolean));
+  if (!removed.size) return 0;
+  let cut = 0;
+  for (let i = STORES.length - 1; i >= 0; i -= 1) {
+    if (!removed.has(STORES[i].id)) continue;
+    STORES.splice(i, 1);
+    cut += 1;
+  }
+  return cut;
+}
+
 /** Объединить два списка новых точек по id: первая запись остаётся. */
 export function mergeStoreLists(left, right) {
   const out = new Map();

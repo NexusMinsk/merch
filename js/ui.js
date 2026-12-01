@@ -154,6 +154,7 @@ function todayView(state, db, today) {
     }
     return `${pageHead(longDate(today), name, `${stops.length} ${plural(stops.length, "точка", "точки", "точек")}`)}
       <button class="btn primary wide" type="button" data-action="start-day" ${stops.length === 0 ? "disabled" : ""}>${icon("pin")}Начать работу</button>
+      ${pagesLocal(db) ? `<div class="action-grid" style="margin-top:12px"><button class="btn secondary" type="button" data-action="open-deliveries">Отметить поставку</button></div>` : ""}
       <h2 class="section-title">Маршрут</h2>
       ${deliveryNote(db, today)}
       ${routeList(stops, today, db, { locked: false })}
@@ -198,6 +199,7 @@ function todayView(state, db, today) {
   return `${pageHead(longDate(today), name)}
     <div class="day-progress"><span>${done} из ${stops.length}</span><div class="progress"><span style="width:${progress}%"></span></div></div>
     ${currentBlock}
+    ${pagesLocal(db) ? `<div class="action-grid" style="margin-top:12px"><button class="btn secondary" type="button" data-action="open-deliveries">Отметить поставку</button></div>` : ""}
     <h2 class="section-title">Дальше</h2>
     ${deliveryNote(db, today)}
     <div class="route-list">${stops.map((stop, index) => stopCard(stop, index, today, { current: stop === current, locked: stop.status === "done", db, beers: beersOf(db) })).join("")}</div>
@@ -416,6 +418,24 @@ function visitView(state, db) {
     </div>`;
 }
 
+function pagesStoreForm(db) {
+  if (!pagesLocal(db)) return "";
+  const chainOptions = CHAINS.map((chain) => `<option value="${esc(chain)}"></option>`).join("");
+  return `<section class="card" style="margin-bottom:16px">
+    <h2 class="section-title">Своя точка (только этот браузер)</h2>
+    <p class="lede">Добавь сеть, адрес и ссылку на точку в картах — так посчитается маршрут.</p>
+    <div class="field"><label for="pages-store-chain">Сеть</label><input id="pages-store-chain" list="pages-store-chains" placeholder="Санта" autocomplete="off"><datalist id="pages-store-chains">${chainOptions}</datalist></div>
+    <div class="field"><label for="pages-store-address">Адрес</label><input id="pages-store-address" placeholder="Макаёнка 11" autocomplete="off"></div>
+    <div class="field"><label for="pages-store-place">Посёлок / район (если не Минск)</label><input id="pages-store-place" placeholder="опционально" autocomplete="off"></div>
+    <div class="field"><label for="pages-store-map">Ссылка на Яндекс или Google Карты</label><input id="pages-store-map" placeholder="https://yandex.ru/maps/..." autocomplete="off"></div>
+    <div class="pair">
+      <div class="field"><label for="pages-store-lat">Широта</label><input id="pages-store-lat" inputmode="decimal" placeholder="если нет ссылки" autocomplete="off"></div>
+      <div class="field"><label for="pages-store-lon">Долгота</label><input id="pages-store-lon" inputmode="decimal" placeholder="если нет ссылки" autocomplete="off"></div>
+    </div>
+    <button class="btn primary wide" type="button" data-action="pages-add-store">Добавить точку</button>
+  </section>`;
+}
+
 function storesView(state, db) {
   const query = (state.query || "").trim().toLowerCase();
   const stores = scopeStores(db).filter((store) => {
@@ -427,11 +447,13 @@ function storesView(state, db) {
     const label = chain === "all" ? "Все" : chain;
     return `<button type="button" data-action="chain" data-value="${esc(chain)}" aria-pressed="${state.chain === chain}">${esc(label)}</button>`;
   }).join("");
+  const local = pagesLocal(db);
   const groups = [...new Set(stores.map((store) => store.chain))].map((chain) => {
-    const rows = stores.filter((store) => store.chain === chain).map((store) => storeButton(store, db.signals[store.id])).join("");
+    const rows = stores.filter((store) => store.chain === chain).map((store) => storeButton(store, db.signals[store.id], local)).join("");
     return `<section class="chain-block"><h2 class="section-title">${esc(chain)}</h2>${rows}</section>`;
   }).join("");
   return `${pageHead("Магазины", "Точки", String(scopeStores(db).length))}
+    ${pagesStoreForm(db)}
     <div class="filter-bar">
       <input type="search" data-search placeholder="Адрес или сеть" value="${esc(state.query || "")}">
       <div class="filters">${filters}</div>
@@ -447,7 +469,7 @@ function storeBackLabel(state) {
   return "Ко всем точкам";
 }
 
-function storeButton(store, signal) {
+function storeButton(store, signal, canRemove = false) {
   const info = signal || {};
   const bits = [];
   if (!info.lastVisitDate) bits.push("ещё не были");
@@ -455,14 +477,20 @@ function storeButton(store, signal) {
   if (info.shelf) bits.push(`полка: ${shelfLabel(info.shelf).toLowerCase()}`);
   if (typeof info.warehouseQty === "number") bits.push(`склад ${info.warehouseQty}`);
   if (info.defectDate) bits.push(`брак ${prettyDate(info.defectDate, { weekday: false })}`);
-  return `<button class="store-card" type="button" data-action="open-store" data-id="${store.id}">
-    <span class="store-thumb" data-thumb="${store.id}"></span>
-    <span class="store-card-text">
-      <div class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</div>
-      <div>${esc(storeLine(store))}</div>
-      <div class="meta">${esc(bits.join(" · "))}<span data-guide-flag="${store.id}"></span></div>
-    </span>
-  </button>`;
+  const remove = canRemove
+    ? `<button class="btn ghost" type="button" data-action="pages-remove-store" data-id="${store.id}" style="margin-top:8px">Удалить</button>`
+    : "";
+  return `<div class="store-card-wrap">
+    <button class="store-card" type="button" data-action="open-store" data-id="${store.id}">
+      <span class="store-thumb" data-thumb="${store.id}"></span>
+      <span class="store-card-text">
+        <div class="brand" data-chain="${esc(store.chain)}">${esc(store.chain)}</div>
+        <div>${esc(storeLine(store))}</div>
+        <div class="meta">${esc(bits.join(" · "))}<span data-guide-flag="${store.id}"></span></div>
+      </span>
+    </button>
+    ${remove}
+  </div>`;
 }
 
 function storeView(state, db) {
@@ -470,9 +498,13 @@ function storeView(state, db) {
   if (!store) return `<p>Точка не найдена.</p>`;
   const signal = db.signals[store.id] || {};
   const visits = visitHistory(db, store.id);
+  const remove = pagesLocal(db)
+    ? `<button class="btn ghost wide" type="button" data-action="pages-remove-store" data-id="${store.id}" style="margin-top:12px">Удалить точку</button>`
+    : "";
   return `${backLink("close-store", "", storeBackLabel(state))}
     ${pageHead("Магазин", store.chain, storeLine(store))}
     ${store.hint ? `<p class="hint">${esc(store.hint)}</p>` : ""}
+    ${remove}
     <section class="card">
       <h2 class="guide-title">Фото магазина</h2>
       <div class="photo-frame" data-photo-frame="${store.id}">
@@ -676,6 +708,11 @@ function isMerch(db) {
   return db.settings?.door === "merch";
 }
 
+function pagesLocal(db) {
+  return Boolean(db?.settings?.pagesLocal)
+    || (typeof location !== "undefined" && /\.github\.io$/i.test(location.hostname));
+}
+
 function addPointButton(db, date) {
   if (!isMerch(db)) return "";
   return `<button class="btn ghost" type="button" data-action="open-picker" data-date="${date}">Добавить точку</button>`;
@@ -723,9 +760,12 @@ function irisCard(db, today) {
 function deliveryView(db) {
   const today = todayISO();
   const selected = new Set(db.deliveries?.[today] || []);
+  const localNote = pagesLocal(db)
+    ? "Локально на GitHub Pages: нажмите магазин, чтобы отметить поставку себе. В маршрут сама не встанет."
+    : "Нажмите магазин. Количество бутылок Светлана пишет I.R.I.S. вместе со списком. В маршрут точка сама не встанет.";
   return `${backLink("close-deliveries", "", "К сегодняшнему дню")}
     <h1 style="margin-top:8px">Куда привезут сегодня</h1>
-    <p class="lede">Нажмите магазин. Количество бутылок Светлана пишет I.R.I.S. вместе со списком. В маршрут точка сама не встанет. Сейчас в списке: ${selected.size}.</p>
+    <p class="lede">${localNote} Сейчас в списке: ${selected.size}.</p>
     ${STORES.map((store) => {
       const on = selected.has(store.id);
       const qty = Number(db.deliveryQty?.[today]?.[store.id]);
@@ -1172,8 +1212,8 @@ export function mountRouteMap(kept = []) {
   }
 }
 
-function navCurrent(state) {
-  if (state.view === "deliveries") return "sveta";
+function navCurrent(state, db) {
+  if (state.view === "deliveries") return db?.settings?.door === "merch" ? "today" : "sveta";
   if (state.view === "desk") return "desk";
   if (state.view === "routes") return "routes";
   if (state.view === "day") return "history";
@@ -1191,13 +1231,13 @@ function navItems(db) {
 }
 
 function tabs(state, db) {
-  const current = navCurrent(state);
+  const current = navCurrent(state, db);
   return navItems(db).map(([view, short]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${short}</button>`).join("");
 }
 
 function rail(state, db) {
   const items = navItems(db).concat([["settings", "Настройки"]]);
-  const current = navCurrent(state);
+  const current = navCurrent(state, db);
   const account = db.settings?.door === "svetlana" ? "Светлана" : (currentPerson(db)?.name || "");
   return `<p class="logo">merch beaver</p>${account ? `<p class="rail-account">${esc(account)}</p>` : ""}${items.map(([view, short, label]) => `<button type="button" data-action="go" data-view="${view}" ${current === view ? 'aria-current="page"' : ""}>${label || short}</button>`).join("")}`;
 }

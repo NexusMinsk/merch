@@ -1,8 +1,8 @@
-import { addDays, applyProposedRoute, assessStore, beersOf, planDay, primaryReason, reorderPersonRoute, storeById, todayISO } from "./model.js";
+import { addDays, adoptStores, applyProposedRoute, applyRemovedStores, assessStore, beersOf, planDay, primaryReason, reorderPersonRoute, STORES, storeById, todayISO } from "./model.js";
 import { irisTurn } from "./agent.js";
 import { shotFlags, shotUrl, saveShot } from "./shots.js";
 import { apiFetch, ensureLive, lastServerState, liveStatus, pullShared, pushShared } from "./sync.js";
-import { startDayIn } from "./iris-actions.js";
+import { coordsFromLink, startDayIn } from "./iris-actions.js";
 import { chatThread, emptyDb, loadDb, normalize, overrideFor, saveDb } from "./db.js";
 import { mountRouteMap, render } from "./ui.js";
 import {
@@ -52,9 +52,13 @@ let lastView = "";
 const LEAD_VIEWS = new Set(["sveta", "routes", "desk", "deliveries", "settings", "history", "day", "iris", "guide"]);
 const MERCH_VIEWS = new Set(["today", "tomorrow", "visit", "stores", "store", "history", "day", "settings", "iris", "guide"]);
 
+function pagesLocal() {
+  return Boolean(db.settings?.pagesLocal) || isGitHubPages();
+}
+
 function allowedView(view) {
   if (db.settings?.door === "svetlana") return LEAD_VIEWS.has(view);
-  if (db.settings?.door === "merch") return MERCH_VIEWS.has(view);
+  if (db.settings?.door === "merch") return MERCH_VIEWS.has(view) || (pagesLocal() && view === "deliveries");
   return ["gate", "login", "setup"].includes(view);
 }
 
@@ -342,9 +346,103 @@ function openPagesMerch() {
   db.settings.door = "merch";
   db.settings.signedIn = true;
   db.settings.personId = "m-jay7cvc2";
+  db.settings.pagesLocal = true;
+  adoptStores(db.stores);
+  applyRemovedStores(db.removedStoreIds);
+  if (!db.owners || typeof db.owners !== "object") db.owners = {};
+  let owned = 0;
+  for (const store of STORES) {
+    if (db.owners[store.id]) continue;
+    db.owners[store.id] = "m-jay7cvc2";
+    owned += 1;
+  }
+  if (owned) db.ownersUpdatedAt = new Date().toISOString();
   state.loginError = "";
   state.view = "today";
   persist();
+}
+
+function pagesAddStore() {
+  if (!pagesLocal()) return;
+  const chain = (document.getElementById("pages-store-chain")?.value || "").trim().replace(/\s+/g, " ").slice(0, 40);
+  const address = (document.getElementById("pages-store-address")?.value || "").trim().replace(/\s+/g, " ").replace(/^(ул\.?|улица)\s+/i, "").slice(0, 80);
+  const place = (document.getElementById("pages-store-place")?.value || "").trim().replace(/\s+/g, " ").slice(0, 60);
+  const mapLink = (document.getElementById("pages-store-map")?.value || "").trim();
+  const latRaw = (document.getElementById("pages-store-lat")?.value || "").trim();
+  const lonRaw = (document.getElementById("pages-store-lon")?.value || "").trim();
+  if (!chain || !address) {
+    toast("Нужны сеть и адрес");
+    return;
+  }
+  if (!/\d/.test(address)) {
+    toast("В адресе нужен номер дома");
+    return;
+  }
+  const same = STORES.find((store) => store.chain.toLowerCase() === chain.toLowerCase()
+    && store.address.toLowerCase() === address.toLowerCase()
+    && (store.place || "").toLowerCase() === place.toLowerCase());
+  if (same) {
+    toast("Такая точка уже есть");
+    return;
+  }
+  let coords = coordsFromLink(mapLink);
+  if (!coords && latRaw && lonRaw) {
+    const lat = Number(latRaw.replace(",", "."));
+    const lon = Number(lonRaw.replace(",", "."));
+    if (Number.isFinite(lat) && Number.isFinite(lon)) coords = { lat, lon };
+  }
+  if (!coords) {
+    toast("Нужна ссылка на Яндекс/Google Карты или координаты");
+    return;
+  }
+  let id = `s-${Date.now().toString(36)}`;
+  while (STORES.some((store) => store.id === id) || (db.removedStoreIds || []).includes(id)) id = `${id}x`;
+  const store = {
+    id,
+    chain,
+    address,
+    place,
+    maps: place ? `${chain}, ${place}, ${address}` : `${chain}, ${address}, Минск`,
+    lat: Math.round(coords.lat * 1e6) / 1e6,
+    lon: Math.round(coords.lon * 1e6) / 1e6,
+    addedAt: new Date().toISOString(),
+    addedBy: db.settings.personId || "",
+  };
+  db.stores = (Array.isArray(db.stores) ? db.stores : []).concat([store]);
+  db.removedStoreIds = (db.removedStoreIds || []).filter((item) => item !== id);
+  adoptStores([store]);
+  db.owners[store.id] = "m-jay7cvc2";
+  db.ownersUpdatedAt = new Date().toISOString();
+  persist();
+  toast(`Добавлено: ${chain}, ${address}`);
+  draw();
+}
+
+function pagesRemoveStore(id) {
+  if (!pagesLocal() || !id) return;
+  const store = storeById(id);
+  if (!store) {
+    toast("Точка не найдена");
+    return;
+  }
+  if (!Array.isArray(db.removedStoreIds)) db.removedStoreIds = [];
+  if (!db.removedStoreIds.includes(id)) db.removedStoreIds.push(id);
+  db.stores = (db.stores || []).filter((row) => row?.id !== id);
+  delete db.owners[id];
+  for (const date of Object.keys(db.deliveries || {})) {
+    db.deliveries[date] = (db.deliveries[date] || []).filter((item) => item !== id);
+  }
+  for (const date of Object.keys(db.deliveryQty || {})) {
+    if (db.deliveryQty[date]) delete db.deliveryQty[date][id];
+  }
+  applyRemovedStores(db.removedStoreIds);
+  if (state.storeId === id) {
+    state.storeId = null;
+    state.view = "stores";
+  }
+  persist();
+  toast(`Удалено: ${store.chain}, ${store.address}`);
+  draw();
 }
 
 function signOut(message) {
@@ -1272,7 +1370,7 @@ document.addEventListener("click", (event) => {
     state.deliveryOpen = false;
     state.confirm = null;
   } else if (action === "open-deliveries") {
-    if (db.settings?.door === "merch") return;
+    if (db.settings?.door === "merch" && !pagesLocal()) return;
     state.view = "deliveries";
     state.deliveryOpen = false;
     state.pickerDate = null;
@@ -1283,8 +1381,24 @@ document.addEventListener("click", (event) => {
     state.view = db.settings.door === "svetlana" ? "sveta" : "today";
     state.deliveryOpen = false;
   } else if (action === "toggle-delivery") {
-    if (db.settings?.door === "merch") return;
+    if (db.settings?.door === "merch" && !pagesLocal()) return;
     toggleDelivery(id);
+  } else if (action === "pages-add-store") {
+    pagesAddStore();
+  } else if (action === "pages-remove-store") {
+    if (!pagesLocal() || !id) return;
+    state.confirmId = id;
+    state.confirm = {
+      title: "Удалить точку?",
+      text: "Точка исчезнет только в этом браузере (локально на GitHub Pages).",
+      confirm: "Удалить",
+      action: "confirm-pages-remove-store",
+    };
+  } else if (action === "confirm-pages-remove-store") {
+    const storeId = state.confirmId;
+    state.confirm = null;
+    state.confirmId = null;
+    pagesRemoveStore(storeId);
   } else if (action === "close-picker" || action === "close-confirm" || action === "close-overlay") {
     state.pickerDate = null;
     state.confirm = null;

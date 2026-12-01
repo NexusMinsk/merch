@@ -1,4 +1,4 @@
-import { adoptStores, mergeStoreLists } from "./model.js";
+import { adoptStores, applyRemovedStores, mergeStoreLists } from "./model.js";
 
 const KEY = "merch.v1";
 
@@ -16,6 +16,7 @@ export function emptyDb() {
       apiBase: "",
       llmKey: "",
       token: "",
+      pagesLocal: false,
     },
     people: [],
     owners: {},
@@ -33,6 +34,7 @@ export function emptyDb() {
     dayResets: {},
     wipedAt: "",
     stores: [],
+    removedStoreIds: [],
   };
 }
 
@@ -90,6 +92,7 @@ export function normalize(input) {
   // Свой ключ OpenRouter в телефоне больше не нужен: I.R.I.S. ходит только через сервер.
   base.settings.llmKey = "";
   base.settings.token = String(base.settings.token || "");
+  base.settings.pagesLocal = Boolean(base.settings.pagesLocal);
   base.people = Array.isArray(db.people)
     ? db.people.filter((person) => person && person.id && person.name).map((person) => ({
       id: String(person.id),
@@ -170,7 +173,9 @@ export function normalize(input) {
     }
   }
   base.stores = mergeStoreLists(db.stores, []);
+  base.removedStoreIds = [...new Set((Array.isArray(db.removedStoreIds) ? db.removedStoreIds : []).map(String).filter(Boolean))];
   adoptStores(base.stores);
+  applyRemovedStores(base.removedStoreIds);
   base.version = 1;
   return base;
 }
