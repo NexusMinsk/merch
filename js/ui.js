@@ -449,7 +449,7 @@ function storesView(state, db) {
   }).join("");
   const local = pagesLocal(db);
   const groups = [...new Set(stores.map((store) => store.chain))].map((chain) => {
-    const rows = stores.filter((store) => store.chain === chain).map((store) => storeButton(store, db.signals[store.id], local)).join("");
+    const rows = stores.filter((store) => store.chain === chain).map((store) => storeButton(store, db.signals[store.id], local, db.rates?.[store.id])).join("");
     return `<section class="chain-block"><h2 class="section-title">${esc(chain)}</h2>${rows}</section>`;
   }).join("");
   return `${pageHead("Магазины", "Точки", String(scopeStores(db).length))}
@@ -469,7 +469,7 @@ function storeBackLabel(state) {
   return "Ко всем точкам";
 }
 
-function storeButton(store, signal, canRemove = false) {
+function storeButton(store, signal, canRemove = false, rate) {
   const info = signal || {};
   const bits = [];
   if (!info.lastVisitDate) bits.push("ещё не были");
@@ -477,6 +477,7 @@ function storeButton(store, signal, canRemove = false) {
   if (info.shelf) bits.push(`полка: ${shelfLabel(info.shelf).toLowerCase()}`);
   if (typeof info.warehouseQty === "number") bits.push(`склад ${info.warehouseQty}`);
   if (info.defectDate) bits.push(`брак ${prettyDate(info.defectDate, { weekday: false })}`);
+  if (Number.isFinite(Number(rate))) bits.push(`ставка ${Number(rate)}`);
   const remove = canRemove
     ? `<button class="btn ghost" type="button" data-action="pages-remove-store" data-id="${store.id}" style="margin-top:8px">Удалить</button>`
     : "";
@@ -498,12 +499,22 @@ function storeView(state, db) {
   if (!store) return `<p>Точка не найдена.</p>`;
   const signal = db.signals[store.id] || {};
   const visits = visitHistory(db, store.id);
-  const remove = pagesLocal(db)
+  const local = pagesLocal(db);
+  const rate = db.rates?.[store.id];
+  const rateField = local
+    ? `<div class="field">
+        <label for="pages-store-rate">Ставка</label>
+        <input id="pages-store-rate" type="number" inputmode="decimal" min="0" step="0.01" placeholder="Введите число" value="${Number.isFinite(Number(rate)) ? esc(String(rate)) : ""}" data-pages-rate="${esc(store.id)}">
+        <p class="hint">Только для себя в этом браузере на GitHub Pages.</p>
+      </div>`
+    : "";
+  const remove = local
     ? `<button class="btn ghost wide" type="button" data-action="pages-remove-store" data-id="${store.id}" style="margin-top:12px">Удалить точку</button>`
     : "";
   return `${backLink("close-store", "", storeBackLabel(state))}
     ${pageHead("Магазин", store.chain, storeLine(store))}
     ${store.hint ? `<p class="hint">${esc(store.hint)}</p>` : ""}
+    ${rateField}
     ${remove}
     <section class="card">
       <h2 class="guide-title">Фото магазина</h2>

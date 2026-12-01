@@ -35,6 +35,7 @@ export function emptyDb() {
     wipedAt: "",
     stores: [],
     removedStoreIds: [],
+    rates: {},
   };
 }
 
@@ -174,6 +175,14 @@ export function normalize(input) {
   }
   base.stores = mergeStoreLists(db.stores, []);
   base.removedStoreIds = [...new Set((Array.isArray(db.removedStoreIds) ? db.removedStoreIds : []).map(String).filter(Boolean))];
+  base.rates = {};
+  if (db.rates && typeof db.rates === "object" && !Array.isArray(db.rates)) {
+    for (const [storeId, raw] of Object.entries(db.rates)) {
+      const value = Number(String(raw).replace(",", "."));
+      if (!storeId || !Number.isFinite(value)) continue;
+      base.rates[String(storeId)] = Math.min(999999, Math.max(0, Math.round(value * 100) / 100));
+    }
+  }
   adoptStores(base.stores);
   applyRemovedStores(base.removedStoreIds);
   base.version = 1;

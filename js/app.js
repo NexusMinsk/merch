@@ -435,6 +435,7 @@ function pagesRemoveStore(id) {
   for (const date of Object.keys(db.deliveryQty || {})) {
     if (db.deliveryQty[date]) delete db.deliveryQty[date][id];
   }
+  if (db.rates) delete db.rates[id];
   applyRemovedStores(db.removedStoreIds);
   if (state.storeId === id) {
     state.storeId = null;
@@ -1879,6 +1880,23 @@ document.addEventListener("input", (event) => {
   }
   if (target.matches("[data-chat-input]")) {
     state.chatDraft = target.value;
+    return;
+  }
+  if (target.matches("[data-pages-rate]")) {
+    if (!pagesLocal()) return;
+    const id = target.dataset.pagesRate;
+    if (!id) return;
+    if (!db.rates || typeof db.rates !== "object") db.rates = {};
+    const raw = String(target.value || "").trim().replace(",", ".");
+    if (!raw) {
+      delete db.rates[id];
+      persist();
+      return;
+    }
+    const value = Number(raw);
+    if (!Number.isFinite(value) || value < 0) return;
+    db.rates[id] = Math.min(999999, Math.round(value * 100) / 100);
+    persist();
     return;
   }
   if (target.matches("#note")) state.draft.note = target.value;
