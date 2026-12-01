@@ -484,13 +484,16 @@ export function startPoint(settings) {
 function arrange(chosen, start) {
   const defects = chosen.filter((item) => item.reasons.includes("defect"));
   const delivery = chosen.filter((item) => !item.reasons.includes("defect") && item.reasons.includes("delivery"));
-  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("delivery"));
+  const neverVisited = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("delivery") && item.daysSince == null);
+  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("delivery") && item.daysSince != null);
   const defectPath = defects.length ? twoOpt(nearestNeighbor(defects, start), start) : [];
   let anchor = defectPath.length ? defectPath[defectPath.length - 1].store : start;
   const deliveryPath = delivery.length ? twoOpt(nearestNeighbor(delivery, anchor), anchor) : [];
   anchor = deliveryPath.length ? deliveryPath[deliveryPath.length - 1].store : anchor;
   const restPath = rest.length ? twoOpt(nearestNeighbor(rest, anchor), anchor) : [];
-  return [...defectPath, ...deliveryPath, ...restPath];
+  anchor = restPath.length ? restPath[restPath.length - 1].store : anchor;
+  const neverPath = neverVisited.length ? twoOpt(nearestNeighbor(neverVisited, anchor), anchor) : [];
+  return [...defectPath, ...deliveryPath, ...restPath, ...neverPath];
 }
 
 function applyManualOrder(stops, orderIds, start) {
@@ -500,6 +503,7 @@ function applyManualOrder(stops, orderIds, start) {
     if (item.reasons.includes("defect") && !rank.has(item.storeId)) return -1000;
     if (item.reasons.includes("delivery") && !rank.has(item.storeId)) return -400;
     if (rank.has(item.storeId)) return rank.get(item.storeId);
+    if (item.daysSince == null) return 2000;
     return 1000;
   };
   return stops.slice().sort((a, b) => key(a) - key(b) || a.tier - b.tier);
@@ -864,7 +868,7 @@ export function planDay(date, db) {
         item.primary = primaryReason(item.reasons);
       }
     }
-    // Приоритет слотов: 1) брак, 2) поставка, 3) всё остальное (включая «ещё не были») до лимита точек.
+    // Приоритет слотов: 1) брак, 2) поставка, 3) всё остальное, 4) «ещё не были» — в самый низ.
     const take = (list, limit) => {
       const out = [];
       for (const item of list) {
@@ -885,7 +889,7 @@ export function planDay(date, db) {
       picked.push(item);
       pickedIds.add(item.storeId);
     }
-    const rest = assessed.filter((item) => !pickedIds.has(item.storeId) && (
+    const rest = assessed.filter((item) => !pickedIds.has(item.storeId) && item.daysSince != null && (
       item.reasons.includes("expiry")
       || item.reasons.includes("everyOther")
       || item.reasons.includes("stockout")
@@ -896,7 +900,18 @@ export function planDay(date, db) {
       || cooledDown(item)
     ));
     const filled = clusterFill(picked, rest, Math.max(0, max - picked.length), start);
-    chosen = picked.concat(filled);
+    for (const item of filled) {
+      picked.push(item);
+      pickedIds.add(item.storeId);
+    }
+    const neverVisited = assessed
+      .filter((item) => !pickedIds.has(item.storeId) && item.daysSince == null)
+      .sort((a, b) => b.score - a.score || a.tier - b.tier);
+    for (const item of take(neverVisited, max - picked.length)) {
+      picked.push(item);
+      pickedIds.add(item.storeId);
+    }
+    chosen = picked;
     chosen = override.order?.length ? applyManualOrder(chosen, override.order, start) : arrange(chosen, start);
   }
 
