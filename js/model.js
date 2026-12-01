@@ -250,7 +250,7 @@ export const REASONS = {
   everyOther: { label: "Через день", tone: "info" },
 };
 
-const REASON_ORDER = ["defect", "expiry", "backstock", "delivery", "deliveryHint", "stockout", "emptyShelf", "lowStock", "orderCheck", "pin", "everyOther", "control"];
+const REASON_ORDER = ["defect", "expiry", "delivery", "deliveryHint", "backstock", "stockout", "emptyShelf", "lowStock", "orderCheck", "pin", "everyOther", "control"];
 
 export function primaryReason(reasons) {
   return REASON_ORDER.find((key) => reasons.includes(key)) || "control";
@@ -354,6 +354,13 @@ export function assessStore(store, signal, date, settings) {
     if (info.defectDate < date) score += 500;
   }
 
+  const deliveryOn = dueDelivery(store.id, date, settings.deliveries, info);
+  if (deliveryOn) {
+    reasons.push("delivery");
+    score += 8000;
+    if (addDays(deliveryOn, 1) < date) score += 400;
+  }
+
   const shelf = info.shelf || null;
   const warehouse = info.warehouseQty;
   const hasWarehouse = typeof warehouse === "number";
@@ -406,7 +413,7 @@ export function assessStore(store, signal, date, settings) {
     score,
     daysSince,
     tier: REASON_ORDER.indexOf(primaryReason(reasons)),
-    deliveryOn: null,
+    deliveryOn: deliveryOn || null,
   };
 }
 
@@ -477,16 +484,19 @@ export function startPoint(settings) {
 function arrange(chosen, start) {
   const defects = chosen.filter((item) => item.reasons.includes("defect"));
   const expiry = chosen.filter((item) => !item.reasons.includes("defect") && item.reasons.includes("expiry"));
-  const back = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && item.reasons.includes("backstock"));
-  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("backstock"));
+  const delivery = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && item.reasons.includes("delivery"));
+  const back = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("delivery") && item.reasons.includes("backstock"));
+  const rest = chosen.filter((item) => !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("delivery") && !item.reasons.includes("backstock"));
   const defectPath = defects.length ? twoOpt(nearestNeighbor(defects, start), start) : [];
   let anchor = defectPath.length ? defectPath[defectPath.length - 1].store : start;
   const expiryPath = expiry.length ? twoOpt(nearestNeighbor(expiry, anchor), anchor) : [];
   anchor = expiryPath.length ? expiryPath[expiryPath.length - 1].store : anchor;
+  const deliveryPath = delivery.length ? twoOpt(nearestNeighbor(delivery, anchor), anchor) : [];
+  anchor = deliveryPath.length ? deliveryPath[deliveryPath.length - 1].store : anchor;
   const backPath = back.length ? twoOpt(nearestNeighbor(back, anchor), anchor) : [];
   anchor = backPath.length ? backPath[backPath.length - 1].store : anchor;
   const restPath = rest.length ? twoOpt(nearestNeighbor(rest, anchor), anchor) : [];
-  return [...defectPath, ...expiryPath, ...backPath, ...restPath];
+  return [...defectPath, ...expiryPath, ...deliveryPath, ...backPath, ...restPath];
 }
 
 function applyManualOrder(stops, orderIds, start) {
@@ -495,6 +505,7 @@ function applyManualOrder(stops, orderIds, start) {
   const key = (item) => {
     if (item.reasons.includes("defect") && !rank.has(item.storeId)) return -1000;
     if (item.reasons.includes("expiry") && !rank.has(item.storeId)) return -500;
+    if (item.reasons.includes("delivery") && !rank.has(item.storeId)) return -400;
     if (rank.has(item.storeId)) return rank.get(item.storeId);
     if (item.tier <= 1) return 500;
     return 1000;
@@ -517,7 +528,11 @@ export function explainStop(stop, signal, date, beers = []) {
     if (lot.left === 0) return `${lot.name}: срок сегодня, на складе ${lot.qty} шт. Склад надо опустошить.`;
     return `${lot.name}: годен до ${prettyDate(lot.until, { weekday: false })}, осталось ${lot.left} ${plural(lot.left, "день", "дня", "дней")}. На складе ${lot.qty} шт. — ехать заранее, чтобы к сроку склад был пуст.`;
   }
-  if (stop.reasons.includes("delivery") || stop.reasons.includes("deliveryHint")) {
+  if (stop.reasons.includes("delivery")) {
+    const when = stop.deliveryOn ? prettyDate(stop.deliveryOn, { weekday: false }) : "вчера";
+    return `Поставка ${when}. Сегодня нужно приехать и выставить товар.`;
+  }
+  if (stop.reasons.includes("deliveryHint")) {
     const qty = Number.isFinite(stop.deliveryQty) ? ` ${stop.deliveryQty} шт.` : "";
     return `Сегодня сюда привезут${qty}`;
   }
@@ -820,11 +835,14 @@ export function planDay(date, db) {
     }
     const hasOwn = Array.isArray(routed) && routed.length > 0;
     const ownsDraft = hasOwn || !override.owner || override.owner === personId;
-    if (!override.manual || !ownsDraft) {
+    if (override.manual && ownsDraft) {
+      const source = hasOwn ? { ...override, pin: routed, order: routed } : override;
+      return manualPlan(date, db, source, settings);
+    }
+    if (override.manual && !ownsDraft) {
       return { date, mode: "manual", locked: false, overflow: false, stops: [] };
     }
-    const source = hasOwn ? { ...override, pin: routed, order: routed } : override;
-    return manualPlan(date, db, source, settings);
+    // Нет своего сохранённого маршрута — собираем авто: assessStore + must (брак, срок, поставка).
   }
   const dropped = new Set(override.drop || []);
   const pinned = new Set(override.pin || []);
@@ -836,7 +854,7 @@ export function planDay(date, db) {
   const informed = Object.values(db.signals).some((signal) => signal && (
     signal.lastVisitDate || signal.defectDate || signal.shelf || signal.orderStatus || typeof signal.warehouseQty === "number" || signal.lots || signal.defects
   ));
-  const due = assessed.some((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("everyOther"));
+  const due = assessed.some((item) => item.reasons.includes("delivery") || item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("everyOther"));
   let chosen;
   let mode = "priority";
 
@@ -847,13 +865,13 @@ export function planDay(date, db) {
   } else {
     const handed = new Set(override.hand || []);
     for (const item of assessed) {
-      if (handed.has(item.storeId) && !item.reasons.includes("defect") && !item.reasons.includes("expiry")) {
+      if (handed.has(item.storeId) && !item.reasons.includes("defect") && !item.reasons.includes("expiry") && !item.reasons.includes("delivery")) {
         item.reasons = item.reasons.filter((reason) => reason !== "control");
         item.reasons.push("pin");
         item.primary = primaryReason(item.reasons);
       }
     }
-    const must = assessed.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("everyOther") || pinned.has(item.storeId));
+    const must = assessed.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("delivery") || item.reasons.includes("everyOther") || pinned.has(item.storeId));
     const mustIds = new Set(must.map((item) => item.storeId));
     const pool = assessed.filter((item) => !mustIds.has(item.storeId) && (
       item.reasons.includes("stockout") || item.reasons.includes("backstock") || cooledDown(item)
@@ -863,7 +881,7 @@ export function planDay(date, db) {
     chosen = override.order?.length ? applyManualOrder(chosen, override.order, start) : arrange(chosen, start);
   }
 
-  const mustCount = chosen.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry")).length;
+  const mustCount = chosen.filter((item) => item.reasons.includes("defect") || item.reasons.includes("expiry") || item.reasons.includes("delivery")).length;
 
   return {
     date,
@@ -953,8 +971,9 @@ export function reasonChips(stop) {
   return chips.map((key) => {
     const meta = REASONS[key];
     let label = meta.label;
-    if ((key === "delivery" || key === "deliveryHint") && Number.isFinite(stop.deliveryQty)) label = `Поставка сегодня · ${stop.deliveryQty} шт`;
-    else if (key === "delivery" || key === "deliveryHint") label = "Поставка сегодня";
+    if (key === "deliveryHint" && Number.isFinite(stop.deliveryQty)) label = `Поставка сегодня · ${stop.deliveryQty} шт`;
+    else if (key === "deliveryHint") label = "Поставка сегодня";
+    else if (key === "delivery" && Number.isFinite(stop.deliveryQty)) label = `Выставить поставку · ${stop.deliveryQty} шт`;
     else if (key === "control" && stop.daysSince == null) label = "Ещё не были";
     else if (key === "control" && typeof stop.daysSince === "number") {
       label = stop.daysSince === 0 ? "Контроль" : `Контроль · ${stop.daysSince} дн.`;
